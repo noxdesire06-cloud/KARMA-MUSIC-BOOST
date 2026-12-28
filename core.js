@@ -646,24 +646,32 @@
   function contentPack(track, seed) {
     const t = track || {}, hooks = hookLab(t, seed || 0).slice(0, 3);
     const link = t.hyperfollow || t.spotify || "[ajoute le lien HyperFollow dans Connexions]";
-    const tags = [...new Set([hashtag(t.artist || "Eric James"), hashtag(t.genre || "musique"),
-      hashtag(t.mood || "bonne humeur"), "#nouveautemusicale", "#musiquefrancaise", "#refrain"])]
-      .filter(x => x.length > 1).join(" ");
+    /* Méthode pro : 3 à 5 hashtags ciblés, pas une rafale. */
+    const tagList = [...new Set([hashtag(t.artist || "Eric James"), hashtag(t.genre || "musique"),
+      hashtag(t.mood || "bonne humeur"), "#nouveautemusicale"])]
+      .filter(x => x.length > 1).slice(0, 4);
+    const tags = tagList.join(" ");
     const prompts = creativePrompts(t);
-    return {
+    const pack = {
       hooks,
       captions: {
         tiktok: hooks[0].text + "\n« " + (t.title || "") + " » — " + (t.artist || "") +
+          "\nTu l'écoutes en boucle ou tu passes ? Dis-moi en commentaire 👇" +
           "\nÉcoute complète : " + link + "\n" + tags + " #tiktokmusique",
         instagram: hooks[1].text + "\n« " + (t.title || "") + " » — " + (t.artist || "") +
+          "\nÇa te donne envie de danser ou de rêver ? Réponds en commentaire 👇" +
           "\nLien d'écoute en bio : " + link + "\n" + tags + " #reelsmusique",
         youtube: hooks[2].text + "\n" + (t.artist || "") + " — « " + (t.title || "") +
-          " »\nÉcouter partout : " + link + "\n" + tags + " #shorts"
+          " »\nTu connais déjà ce refrain ? Dis-le en commentaire 👇" +
+          "\nÉcouter partout : " + link + "\n" + tags + " #shorts"
       },
       prompts,
+      checklist: null, // rempli ci-dessous une fois le pack construit
       link,
       validation: "Pack prêt à valider : rien n'est publié automatiquement. Copie, ouvre l'application cible, puis publie seulement si le rendu te convient."
     };
+    pack.checklist = packChecklist(t, pack, {});
+    return pack;
   }
   const SOCIAL_PLATFORMS = ["TikTok", "Instagram Reels", "YouTube Shorts"];
   const CONTENT_ANGLES = ["Question", "Erreur", "Résultat d'abord", "Nombre précis", "Désaccord", "Histoire"];
@@ -717,16 +725,27 @@
          sans imposer le même titre tous les jours. */
       const weightedIndex = Math.floor((i * 0.72) % pool.length);
       const chosen = pool[weightedIndex];
-      let platform = SOCIAL_PLATFORMS[i % SOCIAL_PLATFORMS.length];
-      if (learning.bestPlatform && learning.bestPlatform.count >= 3 && i % 5 !== 4)
-        platform = learning.bestPlatform.key;
-      let angle = CONTENT_ANGLES[(i + weightedIndex) % CONTENT_ANGLES.length];
+      /* Pondération pro (Ditto 2026 + ses propres chiffres TikTok) :
+         TikTok prioritaire, Shorts ensuite, Reels en appoint. */
+      let platform = PRO_PLATFORM_PATTERN[i % PRO_PLATFORM_PATTERN.length];
+      if (learning.bestPlatform && learning.bestPlatform.count >= 3) {
+        /* 80/20 appris : la meilleure plateforme domine, 1 jour sur 5 explore
+           une autre plateforme pour continuer d'apprendre. */
+        platform = i % 5 !== 4 ? learning.bestPlatform.key
+          : SOCIAL_PLATFORMS.find(p => p !== learning.bestPlatform.key) || platform;
+      }
+      let angle = PRO_ANGLES[(i + weightedIndex) % PRO_ANGLES.length];
       if (learning.bestHook && learning.bestHook.count >= 3 && i % 5 !== 4) angle = learning.bestHook.key;
-      if (angle === previousAngle) angle = CONTENT_ANGLES[(CONTENT_ANGLES.indexOf(angle) + 1) % CONTENT_ANGLES.length];
+      if (angle === previousAngle) {
+        const poolAngles = PRO_ANGLES.includes(angle) ? PRO_ANGLES : CONTENT_ANGLES;
+        angle = poolAngles[(poolAngles.indexOf(angle) + 1) % poolAngles.length];
+      }
       previousAngle = angle;
+      const phase = releasePhase(chosen.track, date);
       out.push({
         date, trackId: chosen.track.id, title: chosen.track.title || "Sans titre",
         artist: chosen.track.artist || "", platform, angle,
+        time: proSchedule(platform, date), phase: phase.label, cadence: phase.cadence,
         score: chosen.visibility.total,
         reason: chosen.visibility.verdict + " · potentiel " + chosen.visibility.total + "/100" +
           (learning.measured >= 6 ? " · ajusté par tes expériences" : " · rotation de test 80/20"),
@@ -757,6 +776,23 @@
         detail: "Rotation promo DistroKid à tenter depuis les outils Goodies, sans placement payé garanti.",
         url: "https://distrokid.com/goodies/", cta: "Ouvrir Wheel of Playlist" });
     }
+    for (const { track } of ranked.slice(0, 5)) {
+      queue.push({
+        key: "canvas|" + track.id, kind: "Canvas Spotify", trackId: track.id,
+        title: "Canvas Spotify pour « " + (track.title || "") + " »",
+        detail: "Vidéo verticale en boucle sur Spotify : elle augmente sauvegardes et partages. Générateur gratuit dans les outils DistroKid.",
+        url: "https://distrokid.com/goodies/", cta: "Ouvrir les outils promo" });
+      queue.push({
+        key: "minivideo|" + track.id, kind: "Mini Video", trackId: track.id,
+        title: "Mini Video de « " + (track.title || "") + " » pour TikTok/Shorts/Reels",
+        detail: "Clip court officiel avec le son nommé artiste + titre : la réutilisation du son est le signal clé TikTok.",
+        url: "https://distrokid.com/goodies/", cta: "Ouvrir les outils promo" });
+      queue.push({
+        key: "promocard|" + track.id, kind: "Carte Promo", trackId: track.id,
+        title: "Carte Promo de « " + (track.title || "") + " »",
+        detail: "Visuel prêt à partager en story/post avec le lien HyperFollow.",
+        url: "https://distrokid.com/goodies/", cta: "Ouvrir les outils promo" });
+    }
     for (const { track } of ranked) {
       if (track.releaseDate && track.releaseDate >= today && !pitchDone(state, track)) queue.push({
         key: "pitch|" + track.id, kind: "Pitch Spotify", trackId: track.id,
@@ -765,7 +801,7 @@
         url: "https://artists.spotify.com/", cta: "Ouvrir Spotify for Artists" });
     }
     const seen = new Set();
-    return queue.filter(item => !seen.has(item.key) && seen.add(item.key)).slice(0, 30);
+    return queue.filter(item => !seen.has(item.key) && seen.add(item.key)).slice(0, 45);
   }
   function visibilityDashboard(state, today) {
     const tracks = state.tracks || [], contents = state.contents || [], experiments = state.experiments || [];
@@ -791,6 +827,242 @@
       week, top: rankedCatalog(state, today).slice(0, 10)
     };
   }
+
+  /* ---------- V5 : Méthode des pros ----------
+     Réglages fondés sur les statistiques du marché (sources citées dans
+     l'app, section « Pourquoi ces réglages ») et sur ses propres chiffres
+     DistroKid (TikTok dominant). Aucun chiffre inventé sur ses titres. */
+  const PRO_STATS = [
+    { stat: "106 000 titres uploadés chaque jour ; 88 % font moins de 1 000 streams",
+      lesson: "La différenciation vient du contenu régulier, pas de l'attente ni des playlists.",
+      source: "Luminate 2025" },
+    { stat: "75 % des utilisateurs TikTok découvrent de la nouvelle musique sur TikTok ; artistes liés à TikTok : +11 % de streams hebdomadaires contre +3 %",
+      lesson: "TikTok est la plateforme prioritaire du moteur, devant Shorts et Reels.",
+      source: "TikTok / Luminate 2025" },
+    { stat: "67 % des artistes indépendants disent que la vidéo sociale est leur première source de nouveaux fans ; TikTok + YouTube = 49 %, playlists Spotify = 17 %, éditorial seul = 1 %",
+      lesson: "On investit le temps dans la vidéo courte, pas dans l'attente d'une playlist éditoriale.",
+      source: "Ditto Independent Music Report 2026 (5 039 artistes)" },
+    { stat: "Pitch éditorial Spotify : au moins 7 jours avant la sortie, idéalement 2 à 3 semaines ; seulement 43 % des artistes savent pitcher",
+      lesson: "Chaque sortie future est pitchée tôt : c'est un avantage gratuit que la majorité ne prend pas.",
+      source: "Spotify for Artists / Ditto 2026" },
+    { stat: "La décision de rester ou de scroller se prend dans les 2 à 3 premières secondes",
+      lesson: "Moment musical le plus mémorable dès le début, sous-titres incrustés (vision sans le son), boucle parfaite, son officiel réutilisable.",
+      source: "Bonnes pratiques TikTok / Shorts / Reels" },
+    { stat: "Cadence des pros : 4-5 posts/semaine en pré-sortie, 7-10 la semaine de sortie, 3-5 en maintien",
+      lesson: "La régularité bat le coup d'éclat : le calendrier tient la cadence selon la phase du titre.",
+      source: "Méthode de sortie indépendante 2025-2026" },
+    { stat: "Chaîne de conversion : vidéo courte → visite du profil → HyperFollow → écoute → sauvegarde / ajout en playlist → réécoute",
+      lesson: "On mesure chaque maillon. Sauvegardes, partages et commentaires valent plus que les likes.",
+      source: "Méthode de conversion streaming" }
+  ];
+  const PRO_WEIGHTS = { "TikTok": 50, "YouTube Shorts": 30, "Instagram Reels": 20 };
+  const PRO_PLATFORM_PATTERN = ["TikTok", "YouTube Shorts", "TikTok", "Instagram Reels",
+    "TikTok", "YouTube Shorts", "TikTok"];
+  const PRO_ANGLES = ["Histoire du titre", "Performance", "Moment fort",
+    "Personnalité de l'artiste", "Coulisses", "Défi / son à réutiliser"];
+  /* Horaires de départ (heure locale) : à tester, puis l'app apprend des
+     expériences. L'horaire compte moins que l'accroche et la rétention. */
+  function proSchedule(platform, date) {
+    const day = date ? new Date(date + "T12:00:00Z").getUTCDay() : 1; // 0 = dimanche
+    if (platform === "TikTok")
+      return day === 0 ? "9h00 (dimanche matin, créneau TikTok à tester)" : "18h-21h (soirée semaine)";
+    if (platform === "Instagram Reels")
+      return (day === 3 || day === 4) ? "18h-21h (mercredi/jeudi soir, meilleur créneau Reels)"
+        : "18h-21h (soir ; mercredi/jeudi de préférence)";
+    if (platform === "YouTube Shorts")
+      return day === 5 ? "16h-19h (vendredi, meilleur créneau Shorts)"
+        : "16h-19h (fin d'après-midi ; vendredi de préférence)";
+    return "18h-21h";
+  }
+  function releasePhase(track, today) {
+    const t = track || {};
+    if (t.releaseDate && today) {
+      const age = daysBetween(t.releaseDate, today);
+      if (age < -7) return { key: "pre", label: "Pré-sortie", cadence: "4-5 posts/semaine",
+        detail: "Teaser le moment fort, pré-save HyperFollow, pitch Spotify déjà envoyé (J-21 idéal, J-7 limite)." };
+      if (age < 0) return { key: "pre", label: "Pré-sortie (dernière semaine)", cadence: "5-7 posts/semaine",
+        detail: "Compte à rebours, extraits quotidiens, pré-save partout." };
+      if (age <= 7) return { key: "release", label: "Semaine de sortie", cadence: "7-10 posts/semaine",
+        detail: "Maximum de présence : angles variés, réponses aux commentaires dans la première heure." };
+      if (age <= 28) return { key: "maintain", label: "Maintien", cadence: "3-5 posts/semaine",
+        detail: "Décliner l'angle gagnant, relier au catalogue, suivre les sauvegardes." };
+      return { key: "catalog", label: "Catalogue à réactiver", cadence: "3-5 posts/semaine",
+        detail: "Nouvel angle sur un ancien titre : histoire, performance, pont avec une nouveauté." };
+    }
+    if (num(t.catalogRank) > 0 && num(t.catalogRank) <= 10)
+      return { key: "recent", label: "Sortie récente du catalogue", cadence: "5-7 posts/semaine",
+        detail: "Titre parmi les plus récents DistroKid : le pousser comme une nouveauté." };
+    return { key: "catalog", label: "Catalogue à réactiver", cadence: "3-5 posts/semaine",
+      detail: "Réactivation par le contenu : un angle pro par publication, régularité d'abord." };
+  }
+  /* Langue probable du titre (heuristique transparente, pour l'angle et les
+     hashtags) : accents/mots français contre mots anglais fréquents. */
+  function trackLanguage(track) {
+    const title = " " + normKey(track && track.title) + " ";
+    const fr = [" je ", " tu ", " le ", " la ", " les ", " de ", " du ", " des ", " mon ", " ma ",
+      " pas ", " vie ", " amour ", " coeur ", " danse ", " viens ", " veux ", " suis ", " avec ",
+      " pour ", " dans ", " sur ", " qui ", " que ", " est ", " au ", " aux ", " en ", " un ", " une "];
+    const en = [" the ", " you ", " i ", " my ", " me ", " love ", " life ", " dance ", " free ",
+      " world ", " is ", " it ", " your ", " we ", " on ", " in ", " to ", " a ", " of ", " and "];
+    const score = words => words.reduce((s, w) => s + (title.includes(w) ? 1 : 0), 0);
+    if (/[àâäéèêëîïôöùûüç]/i.test(String((track && track.title) || ""))) return "fr";
+    return score(fr) >= score(en) ? "fr" : "en";
+  }
+  const COMPLETENESS_FIELDS = [
+    ["hyperfollow", "Lien HyperFollow", 20, "Copie-le depuis DistroKid et colle-le dans Connexions : c'est le lien de conversion."],
+    ["spotify", "Lien Spotify", 12, "Retrouve le titre via la recherche Spotify de Connexions et colle le lien."],
+    ["deezer", "Lien Deezer", 8, "Retrouve le titre via la recherche Deezer de Connexions et colle le lien."],
+    ["apple", "Lien Apple Music", 8, "Retrouve le titre via la recherche Apple de Connexions et colle le lien."],
+    ["youtube", "Lien YouTube", 8, "DistroKid ne le fournit pas : cherche le titre sur YouTube et colle le lien."],
+    ["tiktok", "Lien TikTok / son officiel", 10, "Vérifie que le son officiel est bien rattaché à ton compte TikTok."],
+    ["genre", "Genre", 8, "Sert aux hashtags, au pitch et aux playlists ciblées."],
+    ["mood", "Ambiance", 6, "Sert aux accroches et aux playlists d'ambiance."],
+    ["story", "Histoire du titre", 10, "L'angle « histoire » est un format qui marche : 2 phrases suffisent."],
+    ["chorusStart", "Début du moment fort", 6, "Le passage à mettre dès les 3 premières secondes du clip."],
+    ["isrc", "ISRC", 4, "Visible sur la page détail DistroKid du titre."]
+  ];
+  function trackCompleteness(track) {
+    const t = track || {};
+    const missing = [], present = [];
+    let percent = 0;
+    for (const [field, label, weight, action] of COMPLETENESS_FIELDS) {
+      if (String(t[field] ?? "").trim()) { percent += weight; present.push(label); }
+      else missing.push({ field, label, weight, action });
+    }
+    return { percent, missing, present,
+      verdict: percent >= 85 ? "Fiche complète : prête à pousser fort"
+        : percent >= 55 ? "Fiche presque complète : complète les manques ci-dessous"
+        : "Fiche à compléter avant de pousser" };
+  }
+  /* Plan de mise en avant automatique d'un titre, méthode pro. */
+  function trackProPlan(track, state, today) {
+    const t = track || {};
+    const phase = releasePhase(t, today);
+    const completeness = trackCompleteness(t);
+    const language = trackLanguage(t);
+    const rank = num(t.catalogRank) || 0;
+    const hasStory = !!String(t.story || "").trim();
+    const angle = hasStory ? "Histoire du titre"
+      : PRO_ANGLES[(rank + (language === "en" ? 2 : 0)) % PRO_ANGLES.length];
+    const platforms = Object.entries(PRO_WEIGHTS)
+      .sort((a, b) => b[1] - a[1])
+      .map(([name, weight]) => ({ name, weight, time: proSchedule(name, today) }));
+    const goodies = "https://distrokid.com/goodies/";
+    const actions = [
+      { kind: "HyperFollow", url: "https://distrokid.com/hyperfollow/",
+        state: t.hyperfollow ? "fait" : "à faire",
+        label: t.hyperfollow ? "HyperFollow en place : le mettre en bio partout"
+          : "Créer/récupérer le HyperFollow et le coller dans Connexions" },
+      { kind: "Canvas Spotify", url: goodies, state: "à faire",
+        label: "Canvas vertical en boucle pour augmenter sauvegardes et partages Spotify" },
+      { kind: "Mini Video", url: goodies, state: "à faire",
+        label: "Mini Video officielle : son nommé « " + (t.artist || "") + " — " + (t.title || "") + " », réutilisable par les autres" },
+      { kind: "Carte Promo", url: goodies, state: "à faire",
+        label: "Carte Promo à partager en story/post avec le lien HyperFollow" },
+      { kind: "Playlist Spotlight", url: goodies, state: "à tenter",
+        label: "Playlist Spotlight DistroKid (gratuit, sans garantie de placement)" },
+      { kind: "Wheel of Playlist", url: goodies, state: "à tenter",
+        label: "Wheel of Playlist : rotation promo gratuite" }
+    ];
+    if (t.releaseDate && today && t.releaseDate > today)
+      actions.unshift({ kind: "Pitch Spotify", url: "https://artists.spotify.com/",
+        state: pitchDone(state || {}, t) ? "fait" : "urgent",
+        label: "Pitcher avant le " + addDays(t.releaseDate, -7) + " (idéalement dès le " +
+          addDays(t.releaseDate, -21) + ") : seuls 43 % des artistes le font" });
+    return {
+      phase, completeness, language, angle, platforms, actions,
+      conversion: ["Vidéo courte (accroche 3 s)", "Visite du profil", "HyperFollow",
+        "Écoute", "Sauvegarde / ajout en playlist", "Réécoute"],
+      identity: "Identité visuelle cohérente pour " + (t.artist || "l'artiste") +
+        " : même style de pochette, de sous-titres et de couleurs d'un clip à l'autre."
+    };
+  }
+  /* Checklist qualité « pack parfait » avant publication. Les points
+     vérifiables depuis le pack sont cochés automatiquement ; les autres
+     sont cochés par Eric-James (état persisté côté application). */
+  function packChecklist(track, pack, checked) {
+    const t = track || {}, p = pack || {}, done = checked || {};
+    const captions = Object.values(p.captions || {});
+    const hashtagCounts = captions.map(c => (String(c).match(/#[^\s#]+/g) || []).length);
+    const items = [
+      { key: "hook3s", label: "Accroche dans les 3 premières secondes",
+        detail: "Le moment musical le plus mémorable s'entend dès le début, pas d'intro lente.", auto: false },
+      { key: "subtitles", label: "Sous-titres incrustés",
+        detail: "Beaucoup regardent sans le son : paroles/accroche lisibles à l'écran.", auto: false },
+      { key: "loop", label: "Boucle parfaite",
+        detail: "La fin reboucle sur le début sans coupure visible : la réécoute est un signal fort.", auto: false },
+      { key: "soundName", label: "Son officiel nommé artiste + titre",
+        detail: "« " + (t.artist || "") + " — " + (t.title || "") + " » : la réutilisation du son est le signal clé TikTok.", auto: false },
+      { key: "captionQuestion", label: "Légende avec une question",
+        detail: "Une question simple pour déclencher les commentaires.",
+        auto: captions.length > 0 && captions.every(c => String(c).includes("?")) },
+      { key: "hashtags", label: "3 à 5 hashtags ciblés",
+        detail: "Artiste, genre, ambiance, nouveauté + plateforme. Pas de rafale générique.",
+        auto: hashtagCounts.length > 0 && hashtagCounts.every(n => n >= 3 && n <= 5) },
+      { key: "hyperfollow", label: "Lien HyperFollow intégré",
+        detail: "Dans la légende et en bio : c'est le maillon vidéo → écoute.",
+        auto: !!String(t.hyperfollow || "").trim() },
+      { key: "pinnedComment", label: "Commentaire épinglé avec le lien",
+        detail: "Épingle ton commentaire avec le lien d'écoute dès la publication.", auto: false },
+      { key: "replyFirstHour", label: "Répondre aux commentaires dans la première heure",
+        detail: "L'engagement précoce nourrit la diffusion et la conversion.", auto: false }
+    ].map(item => Object.assign({}, item, { done: item.auto || !!done[item.key] }));
+    const score = Math.round(items.filter(i => i.done).length / items.length * 100);
+    return { items, score,
+      verdict: score === 100 ? "Pack parfait : prêt à publier après ta validation"
+        : score >= 70 ? "Presque parfait : coche les derniers points"
+        : "À compléter avant de publier" };
+  }
+  /* Objectifs chiffrés par palier, depuis ses vrais chiffres uniquement. */
+  function proGoals(state, baseline) {
+    const tracks = (state && state.tracks) || [];
+    const latestByTrack = {};
+    for (const s of (state && state.stats) || []) {
+      if (!latestByTrack[s.trackId] || String(s.date) > String(latestByTrack[s.trackId].date))
+        latestByTrack[s.trackId] = s;
+    }
+    const streamsByTrack = Object.values(latestByTrack).map(s => num(s.streams));
+    const over1000 = streamsByTrack.filter(v => v >= 1000).length;
+    const b = baseline || {};
+    const tier = (label, current, target, detail) => ({
+      label, current, target, detail,
+      percent: target ? Math.min(100, Math.round(current / target * 100)) : 0,
+      reached: current >= target });
+    return [
+      tier("Sortir des 88 % : titres à 1 000 streams et plus (relevés saisis)",
+        over1000, Math.max(1, Math.min(10, tracks.length)),
+        "88 % des titres font moins de 1 000 streams (Luminate 2025). Premier palier : 10 titres au-dessus, mesurés par tes relevés Stats."),
+      tier("Relancer la machine : vues catalogue sur 30 jours",
+        num(b.days30), 10000,
+        "Repère DistroKid du " + (b.date || "dernier relevé") + " : " + num(b.days30) +
+        " vues/30 j, en chute après un pic TikTok de " + num(b.peakViews) + " vues en une semaine. Objectif : revenir à 10 000/30 j par la régularité."),
+      tier("Retrouver le pic : vues catalogue sur 7 jours",
+        num(b.days7), 5000,
+        "Repère actuel " + num(b.days7) + " vues/7 j. Le pic prouvé est de " + num(b.peakViews) +
+        " vues en une semaine sur TikTok : viser d'abord 5 000/7 j, puis le dépasser."),
+      tier("Catalogue branché : liens HyperFollow présents",
+        tracks.filter(t => String(t.hyperfollow || "").trim()).length, tracks.length,
+        "Sans HyperFollow, la vidéo ne convertit pas en écoutes. Compléter via Connexions, titre par titre, en commençant par le Top à pousser.")
+    ];
+  }
+  /* Ses chiffres face aux statistiques des pros. */
+  function proComparison(baseline) {
+    const b = baseline || {};
+    return [
+      { pro: "TikTok est le premier canal de découverte (75 % des utilisateurs y découvrent de la musique ; 49 % des nouveaux fans des indés via TikTok + YouTube)",
+        mine: "Confirmé chez toi : TikTok dominant, pic de " + num(b.peakViews) + " vues la " + (b.peakWeek || "meilleure semaine") + ".",
+        action: "TikTok prioritaire dans le calendrier (50 % des publications)." },
+      { pro: "88 % des titres font moins de 1 000 streams : la régularité du contenu fait la différence",
+        mine: num(b.days365) + " vues/365 j mais " + num(b.days7) + " vues/7 j : la machine s'est arrêtée après le pic.",
+        action: "Reprendre la cadence pro : 3-5 posts/semaine en maintien, 7-10 en semaine de sortie." },
+      { pro: "Playlists Spotify = 17 % des nouveaux fans, éditorial seul = 1 %",
+        mine: "Spotify reste modeste dans tes stats DistroKid, Apple quasi nul.",
+        action: "Pitcher chaque sortie future (gratuit, 43 % seulement le font), mais investir le temps dans la vidéo." },
+      { pro: "Conversion mesurée maillon par maillon : vidéo → profil → HyperFollow → écoute → sauvegarde → réécoute",
+        mine: "Baseline globale connue (" + num(b.days30) + " vues/30 j), pas encore de mesure par titre ni par clip.",
+        action: "Saisir vues, sauvegardes, partages et commentaires de chaque publication : l'app apprend et ajuste." }
+    ];
+  }
   const api = { CALENDAR, LINK_FIELDS, ALL_LINK_FIELDS, num, clamp, addDays, daysBetween, calendarFor, median, extractScore,
     trackScore, parseCSV, toCSV, buildICS, spotifyPitch, distributorBrief, curatorMessage, socialCaptions,
     creativePrompts, healthScore, diagnostics, nextBestAction, recommendations, winningClip, hookLab, plan28,
@@ -798,7 +1070,9 @@
     normalizeUrl, detectPlatform, extractLinks, classifyLinks, applyLinks, linkStatus, searchLinks, linkPack,
     normalizeCatalogRecord, catalogIdentity, mergeCatalog, migrateCatalog, visibilityScore, rankedCatalog, catalogQuery,
     contentPack, learningInsights, publicationCalendar, distrokidQueue, visibilityDashboard,
-    SOCIAL_PLATFORMS, CONTENT_ANGLES };
+    SOCIAL_PLATFORMS, CONTENT_ANGLES,
+    PRO_STATS, PRO_WEIGHTS, PRO_PLATFORM_PATTERN, PRO_ANGLES, proSchedule, releasePhase,
+    trackLanguage, trackCompleteness, trackProPlan, packChecklist, proGoals, proComparison };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.KMBCore = api;
 })(typeof window !== "undefined" ? window : globalThis);

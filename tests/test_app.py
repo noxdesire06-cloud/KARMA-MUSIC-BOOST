@@ -56,12 +56,12 @@ class TestFiles(unittest.TestCase):
             self.assertIn(f'id="screen-{screen}"', html)
         self.assertEqual(html.count("data-screen="), 6)
 
-    def test_v4_marker_and_cache_bump(self):
-        self.assertIn("V4", read("index.html"))
+    def test_v5_marker_and_cache_bump(self):
+        self.assertIn("V5", read("index.html"))
         self.assertIn("version-badge", read("index.html"))
         self.assertIn("Pilotage", read("index.html"))
         self.assertIn("Connexions", read("index.html"))
-        self.assertIn('CACHE = "karma-music-boost-v4-catalogue"', read("sw.js"))
+        self.assertIn('CACHE = "karma-music-boost-v5-pros"', read("sw.js"))
         app = read("app.js")
         for token in ["renderPilotage", "healthScore", "nextBestAction", "recommendations",
                       "hookLab", "plan28", "regen-hooks", "copy-hook", "start-plan",
@@ -70,7 +70,11 @@ class TestFiles(unittest.TestCase):
                       "renderVisibility", "visibilityScore", "rankedCatalog", "catalogQuery",
                       "contentPack", "publicationCalendar", "learningInsights", "distrokidQueue",
                       "visibilityDashboard", "mergeCatalog", "experiments", "visibilityDone",
-                      "data-visibility-key", "regen-pack", "copy-pack-part", "more-tracks"]:
+                      "data-visibility-key", "regen-pack", "copy-pack-part", "more-tracks",
+                      "PRO_STATS", "PRO_WEIGHTS", "trackProPlan", "packChecklist", "proGoals",
+                      "proComparison", "packChecks", "data-pack-check",
+                      "Statistiques des pros", "Checklist pack parfait", "Objectifs par palier",
+                      "Fiche complétée à"]:
             self.assertIn(token, app)
 
     def test_official_platform_links(self):
@@ -648,6 +652,156 @@ class TestCoreLogic(unittest.TestCase):
         self.assertIn("catalogMigration: CATALOG_MIGRATION", app)
         self.assertIn("s.catalogMigration === CATALOG_MIGRATION) return null", app)
         self.assertIn("s.catalogMigration = CATALOG_MIGRATION", app)
+
+    def test_v5_pro_settings_calendar_weighted_and_scheduled(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const tracks = Array.from({length:10}, (_, i) => ({id:'t'+i, title:'Titre '+i,
+            artist:'S E J', status:'Sorti (catalogue)', catalogRank:i+1, scoreManual:{}}));
+          const state = {tracks, contents:[], stats:[], curators:[], tasksDone:{}, experiments:[]};
+          const cal = C.publicationCalendar(state, '2026-12-28', 7); // lundi -> dimanche
+          console.log(JSON.stringify({
+            weights: C.PRO_WEIGHTS, pattern: C.PRO_PLATFORM_PATTERN,
+            platforms: cal.map(c=>c.platform), times: cal.map(c=>c.time),
+            angles: cal.map(c=>c.angle), cadences: cal.map(c=>c.cadence),
+            sameAngleTwice: cal.some((c,i)=>i>0 && c.angle===cal[i-1].angle),
+            sundayTikTok: C.proSchedule('TikTok','2027-01-03'),
+            reelsWed: C.proSchedule('Instagram Reels','2026-12-30'),
+            shortsFri: C.proSchedule('YouTube Shorts','2027-01-01'),
+            stats: C.PRO_STATS.map(x=>[x.stat, x.source])}));
+        """)
+        self.assertEqual(r["weights"], {"TikTok": 50, "YouTube Shorts": 30, "Instagram Reels": 20})
+        self.assertEqual(r["platforms"].count("TikTok"), 4)       # TikTok prioritaire
+        self.assertEqual(r["platforms"].count("YouTube Shorts"), 2)
+        self.assertEqual(r["platforms"].count("Instagram Reels"), 1)
+        self.assertFalse(r["sameAngleTwice"])
+        self.assertTrue(all(a in ["Histoire du titre", "Performance", "Moment fort",
+                                  "Personnalité de l'artiste", "Coulisses",
+                                  "Défi / son à réutiliser"] for a in r["angles"]))
+        self.assertIn("18h-21h", r["times"][0])
+        self.assertIn("9h00", r["sundayTikTok"])
+        self.assertIn("mercredi/jeudi", r["reelsWed"])
+        self.assertIn("vendredi", r["shortsFri"])
+        joined = " ".join(x[0] + " " + x[1] for x in r["stats"])
+        for token in ["106 000", "88 %", "Luminate 2025", "75 %", "+11 %",
+                      "67 %", "49 %", "17 %", "Ditto", "7 jours", "43 %"]:
+            self.assertIn(token, joined)
+
+    def test_v5_pack_checklist_and_captions(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const track = {id:'a', title:'La zizanie', artist:'KaorMoniX', genre:'Pop urbaine',
+            mood:'festive', hyperfollow:'https://distrokid.com/hyperfollow/kaormonix/la-zizanie'};
+          const pack = C.contentPack(track, 0);
+          const bare = C.contentPack({title:'X', artist:'Y'}, 0);
+          const allChecked = {hook3s:true, subtitles:true, loop:true, soundName:true,
+            pinnedComment:true, replyFirstHour:true};
+          const full = C.packChecklist(track, pack, allChecked);
+          console.log(JSON.stringify({
+            captions: pack.captions,
+            hashtagCounts: Object.values(pack.captions).map(c=>(c.match(/#[^\\s#]+/g)||[]).length),
+            autoScore: pack.checklist.score,
+            autoKeys: pack.checklist.items.filter(i=>i.auto).map(i=>i.key),
+            items: pack.checklist.items.map(i=>i.key),
+            fullScore: full.score, fullVerdict: full.verdict,
+            bareHyperfollow: bare.checklist.items.find(i=>i.key==='hyperfollow').done}));
+        """)
+        self.assertTrue(all("?" in c and "commentaire" in c for c in r["captions"].values()))
+        self.assertTrue(all(3 <= n <= 5 for n in r["hashtagCounts"]))
+        self.assertEqual(r["items"], ["hook3s", "subtitles", "loop", "soundName",
+                                       "captionQuestion", "hashtags", "hyperfollow",
+                                       "pinnedComment", "replyFirstHour"])
+        self.assertEqual(sorted(r["autoKeys"]), ["captionQuestion", "hashtags", "hyperfollow"])
+        self.assertEqual(r["autoScore"], 33)
+        self.assertEqual(r["fullScore"], 100)
+        self.assertIn("Pack parfait", r["fullVerdict"])
+        self.assertFalse(r["bareHyperfollow"])  # aucun lien inventé, point non coché
+
+    def test_v5_track_pro_plan_completeness_and_phases(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const bare = {id:'a', title:'La zizanie', artist:'KaorMoniX', catalogRank:1,
+            status:'En cours de traitement',
+            hyperfollow:'https://distrokid.com/hyperfollow/kaormonix/la-zizanie',
+            isrc:'QT6G62600169', scoreManual:{}};
+          const full = {id:'b', title:'Enjoy your life', artist:'KarManoX', catalogRank:20,
+            status:'Sorti (catalogue)', genre:'Funk / rap', mood:'joyeuse',
+            story:'Un bourdon maladroit qui apprend à profiter de la vie',
+            chorusStart:'0:42', isrc:'QT6G62600001',
+            hyperfollow:'https://h', spotify:'https://s', deezer:'https://d', apple:'https://a',
+            youtube:'https://y', tiktok:'https://t', scoreManual:{}};
+          const future = {id:'c', title:'Nouveau', artist:'SEMPER REX', status:'À préparer',
+            releaseDate:'2027-01-20', scoreManual:{}};
+          const state = {tracks:[bare, full, future], contents:[], stats:[], experiments:[]};
+          const planBare = C.trackProPlan(bare, state, '2026-12-28');
+          const planFull = C.trackProPlan(full, state, '2026-12-28');
+          const planFuture = C.trackProPlan(future, state, '2026-12-28');
+          console.log(JSON.stringify({
+            barePercent: planBare.completeness.percent,
+            bareMissing: planBare.completeness.missing.map(m=>m.field),
+            fullPercent: planFull.completeness.percent, fullAngle: planFull.angle,
+            fullLang: planFull.language, bareLang: planBare.language,
+            platforms: planBare.platforms.map(p=>[p.name, p.weight]),
+            actionKinds: planBare.actions.map(a=>a.kind),
+            hyperfollowState: planBare.actions[0].state,
+            futurePhase: planFuture.phase, futureFirst: planFuture.actions[0],
+            releasePhase: C.releasePhase({releaseDate:'2026-12-26'}, '2026-12-28'),
+            maintainPhase: C.releasePhase({releaseDate:'2026-12-10'}, '2026-12-28'),
+            conversion: planBare.conversion}));
+        """)
+        self.assertEqual(r["barePercent"], 24)  # HyperFollow 20 + ISRC 4, rien d'inventé
+        self.assertIn("spotify", r["bareMissing"])
+        self.assertIn("story", r["bareMissing"])
+        self.assertEqual(r["fullPercent"], 100)
+        self.assertEqual(r["fullAngle"], "Histoire du titre")
+        self.assertEqual(r["fullLang"], "en")
+        self.assertEqual(r["bareLang"], "fr")
+        self.assertEqual(r["platforms"], [["TikTok", 50], ["YouTube Shorts", 30],
+                                          ["Instagram Reels", 20]])
+        for kind in ["HyperFollow", "Canvas Spotify", "Mini Video", "Carte Promo",
+                     "Playlist Spotlight", "Wheel of Playlist"]:
+            self.assertIn(kind, r["actionKinds"])
+        self.assertEqual(r["hyperfollowState"], "fait")
+        self.assertEqual(r["futurePhase"]["label"], "Pré-sortie")
+        self.assertEqual(r["futurePhase"]["cadence"], "4-5 posts/semaine")
+        self.assertEqual(r["futureFirst"]["kind"], "Pitch Spotify")
+        self.assertIn("2027-01-13", r["futureFirst"]["label"])  # J-7
+        self.assertEqual(r["releasePhase"]["cadence"], "7-10 posts/semaine")
+        self.assertEqual(r["maintainPhase"]["cadence"], "3-5 posts/semaine")
+        self.assertEqual(r["conversion"][0], "Vidéo courte (accroche 3 s)")
+        self.assertIn("HyperFollow", r["conversion"])
+
+    def test_v5_goals_and_comparison_from_real_baseline(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const cat = require('./catalogue.js');
+          const tracks = cat.tracks.map((t,i)=>Object.assign({id:'dk-'+(i+1), scoreManual:{}}, t));
+          const state = {tracks, contents:[], experiments:[],
+            stats:[{trackId:'dk-1', date:'2026-12-27', streams:1500},
+                   {trackId:'dk-2', date:'2026-12-27', streams:300}]};
+          const goals = C.proGoals(state, cat.baseline);
+          const comparison = C.proComparison(cat.baseline);
+          const queue = C.distrokidQueue(state, '2026-12-28');
+          console.log(JSON.stringify({goals, comparison,
+            queueKinds:[...new Set(queue.map(q=>q.kind))],
+            queueUrlsOk: queue.every(q=>q.url.startsWith('https://distrokid.com/') ||
+                                         q.url.startsWith('https://artists.spotify.com/'))}));
+        """)
+        goals = {g["label"]: g for g in r["goals"]}
+        over = [g for g in r["goals"] if "88 %" in g["label"]][0]
+        self.assertEqual((over["current"], over["target"]), (1, 10))
+        relaunch = [g for g in r["goals"] if "30 jours" in g["label"]][0]
+        self.assertEqual((relaunch["current"], relaunch["target"], relaunch["percent"]),
+                         (2241, 10000, 22))
+        peak = [g for g in r["goals"] if "7 jours" in g["label"]][0]
+        self.assertEqual((peak["current"], peak["target"]), (61, 5000))
+        links = [g for g in r["goals"] if "HyperFollow" in g["label"]][0]
+        self.assertEqual((links["current"], links["target"]), (2, 239))
+        self.assertEqual(len(r["comparison"]), 4)
+        self.assertTrue(any("9" in c["mine"] and "783" in c["mine"] for c in r["comparison"]))
+        for kind in ["Canvas Spotify", "Mini Video", "Carte Promo"]:
+            self.assertIn(kind, r["queueKinds"])
+        self.assertTrue(r["queueUrlsOk"])
 
 
 

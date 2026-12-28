@@ -87,8 +87,8 @@ function migrateStateCatalog(s) {
 let catalogToastPending = false;
 function seedState() {
   return {
-    version: 4, lastBackup: "", tasksDone: {}, plan28: null, hookSeed: 0, hookTrackId: "", artistAccounts: {},
-    experiments: [], visibilityDone: {}, contentSeed: 0, visibilityTrackId: "",
+    version: 5, lastBackup: "", tasksDone: {}, plan28: null, hookSeed: 0, hookTrackId: "", artistAccounts: {},
+    experiments: [], visibilityDone: {}, contentSeed: 0, visibilityTrackId: "", packChecks: {},
     catalogMigration: CATALOG_MIGRATION,
     tracks: catalogTracks(),
     contents: [], stats: [],
@@ -115,7 +115,7 @@ function loadState() {
     s.plan28 = s.plan28 || null; s.hookSeed = s.hookSeed || 0; s.hookTrackId = s.hookTrackId || "";
     s.artistAccounts = s.artistAccounts || {}; s.experiments = s.experiments || [];
     s.visibilityDone = s.visibilityDone || {}; s.contentSeed = s.contentSeed || 0;
-    s.visibilityTrackId = s.visibilityTrackId || ""; s.version = 4;
+    s.visibilityTrackId = s.visibilityTrackId || ""; s.packChecks = s.packChecks || {}; s.version = 5;
     if (migrateStateCatalog(s)) catalogToastPending = true;
     return s;
   } catch (e) { catalogToastPending = true; return seedState(); }
@@ -220,15 +220,15 @@ function renderToday() {
       <button class="btn primary" data-action="goto" data-screen="pilotage">Ouvrir le Pilotage</button>
     </article>`; })()}
     <article class="card hero">
-      <span class="badge">🔗 Connexions V4</span>
+      <span class="badge">🔗 Connexions V5</span>
       <h3>DistroKid et plateformes reliés</h3>
       <p class="muted">Ouvre DistroKid, HyperFollow et tes comptes artistes en un tap. Colle un lien copié là-bas : il se range tout seul dans le bon titre.</p>
       <button class="btn primary big-btn" data-action="goto" data-screen="connections">Ouvrir les Connexions →</button>
     </article>
     <article class="card hero">
-      <span class="badge">🚀 Moteur de visibilité V4</span>
-      <h3>Catalogue, contenu et apprentissage automatisés</h3>
-      <p class="muted">${state.tracks.length} titre(s) suivis · Top à pousser, calendrier 7 jours, packs prêts à valider et leçons tirées de tes expériences.</p>
+      <span class="badge">🚀 Moteur de visibilité V5 · Méthode des pros</span>
+      <h3>Méthode des pros : statistiques du marché appliquées à ton catalogue</h3>
+      <p class="muted">${state.tracks.length} titre(s) suivis · Pondération TikTok prioritaire, horaires conseillés, checklist pack parfait, fiches complétées, objectifs par palier et apprentissage de tes expériences.</p>
       <button class="btn primary big-btn" data-action="goto" data-screen="visibility">Ouvrir le moteur →</button>
     </article>
     <h2>Ouvrir mes plateformes</h2>
@@ -292,6 +292,26 @@ function trackCard(t) {
     <span class="muted">${esc(v.verdict)} · ${v.parts.map(p => esc(p.label) + " " + p.points + "/" + p.max).join(" · ")}</span></p>`; })()}
     <div class="chips" aria-label="État des liens du titre">${C.linkStatus(t).map(l =>
       `<span class="chip ${l.present ? "on" : "off"}">${l.present ? "✓" : "○"} ${esc(l.label)}</span>`).join("")}</div>
+    ${(() => { const plan = C.trackProPlan(t, state, todayISO()); return `
+    <p class="small"><span class="badge ${plan.completeness.percent >= 85 ? "ok" : plan.completeness.percent >= 55 ? "warn" : "bad"}">Fiche complétée à ${plan.completeness.percent} %</span>
+    <span class="muted">${esc(plan.completeness.verdict)} · angle recommandé : <strong>${esc(plan.angle)}</strong> · ${esc(plan.phase.label)}, ${esc(plan.phase.cadence)}</span></p>
+    <div class="meter small-meter"><i style="width:${plan.completeness.percent}%"></i></div>
+    ${plan.completeness.missing.length ? `<details><summary>Ce qui manque exactement (${plan.completeness.missing.length})</summary>
+      <ul class="reco-list">${plan.completeness.missing.map(m =>
+        `<li><strong>${esc(m.label)}</strong> — ${esc(m.action)}</li>`).join("")}</ul>
+      <button class="btn" data-action="goto" data-screen="connections">Compléter dans Connexions →</button></details>` : ""}
+    <details><summary>Plan de mise en avant pro de ce titre</summary>
+      <p class="muted small"><strong>Phase :</strong> ${esc(plan.phase.label)} · cadence ${esc(plan.phase.cadence)}. ${esc(plan.phase.detail)}</p>
+      <p class="muted small"><strong>Plateformes prioritaires :</strong> ${plan.platforms.map(pl =>
+        esc(pl.name) + " " + pl.weight + " % (" + esc(pl.time) + ")").join(" · ")}</p>
+      <p class="muted small"><strong>Chaîne de conversion :</strong> ${plan.conversion.map(esc).join(" → ")}</p>
+      <p class="muted small">${esc(plan.identity)}</p>
+      <h3>Actions DistroKid</h3>
+      ${plan.actions.map(a => `<div class="check"><span class="badge ${a.state === "fait" ? "ok" : a.state === "urgent" ? "bad" : "warn"}">${esc(a.state)}</span>
+        <div style="flex:1"><strong>${esc(a.kind)}</strong><div class="muted small">${esc(a.label)}</div></div>
+        <a class="btn" href="${esc(a.url)}" target="_blank" rel="noopener">Ouvrir</a></div>`).join("")}
+      <button class="btn primary big-btn" data-action="visibility-track" data-id="${t.id}">Préparer le pack parfait de ce titre →</button>
+    </details>`; })()}
     ${links.length ? `<div class="row">${links.map(([n, u]) => `<a class="btn" href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>` : ""}
     <details><summary>Retrouver et partager les liens</summary>
       <p class="muted small">Un tap ouvre la recherche officielle de la plateforme sur ton titre : copie le vrai lien là-bas, puis colle-le dans Connexions, il se rangera tout seul.</p>
@@ -548,7 +568,7 @@ function renderPilotage() {
     ? C.plan28(state, planTrack, state.plan28.startDate) : [];
   const planDone = plan.filter(s => state.tasksDone[s.key]).length;
   $("#screen-pilotage").innerHTML = `
-    <h1>Pilotage <span class="version-badge">V4</span></h1>
+    <h1>Pilotage <span class="version-badge">V5</span></h1>
     <p class="muted">Analyse automatique de tes données réelles. Aucun chiffre inventé : si une donnée manque, l'application te dit exactement quoi saisir.</p>
     <article class="card hero">
       <div class="row between"><div><span class="badge">Score de santé</span>
@@ -638,7 +658,7 @@ function renderConnections() {
   const accounts = state.artistAccounts || {};
   const claimed = ARTIST_ACCOUNTS.filter(([k]) => accounts[k]).length;
   $("#screen-connections").innerHTML = `
-    <h1>Connexions <span class="version-badge">V4</span></h1>
+    <h1>Connexions <span class="version-badge">V5</span></h1>
     <p class="muted">Tout est relié à DistroKid et à tes plateformes par des boutons directs officiels.
     DistroKid ne propose pas de connexion automatique aux applications : tu te connectes sur leur site,
     <strong>aucun mot de passe n'est demandé ni stocké ici</strong>. Copie un lien là-bas, colle-le ci-dessous, il se range tout seul.</p>
@@ -704,7 +724,7 @@ async function sharePack(t) {
   copyText(pack, "Pack de liens");
 }
 
-/* ---------- Moteur de visibilité V4 ---------- */
+/* ---------- Moteur de visibilité V5 · Méthode des pros ---------- */
 function renderVisibility() {
   const today = todayISO();
   const dash = C.visibilityDashboard(state, today);
@@ -719,7 +739,7 @@ function renderVisibility() {
   const maxWeek = Math.max(1, ...dash.week.map(d => d.views));
   const done = state.visibilityDone || {};
   $("#screen-visibility").innerHTML = `
-    <h1>Moteur de visibilité <span class="version-badge">V4</span></h1>
+    <h1>Moteur de visibilité <span class="version-badge">V5</span></h1>
     <p class="muted">L'application gère le catalogue, classe les titres, prépare le contenu, planifie la semaine et apprend de tes résultats.
     <strong>Rien n'est publié sans ta validation</strong> : chaque pack se copie, s'ouvre dans l'application cible, et c'est ton tap qui publie.</p>
 
@@ -748,6 +768,31 @@ function renderVisibility() {
       pic de ${CATALOG.baseline.peakViews.toLocaleString("fr-FR")} vues la ${esc(CATALOG.baseline.peakWeek)}.
       Repère global daté, pas une statistique par titre : tes relevés saisis restent la référence pour décider.</p>
     </article>` : ""}
+    <h2>Statistiques des pros — pourquoi ces réglages</h2>
+    <article class="card">
+      <p class="muted small">Le moteur est réglé sur les chiffres du marché, pas sur des impressions.
+      Pondération appliquée : <strong>TikTok ${C.PRO_WEIGHTS["TikTok"]} % · YouTube Shorts ${C.PRO_WEIGHTS["YouTube Shorts"]} % · Instagram Reels ${C.PRO_WEIGHTS["Instagram Reels"]} %</strong>,
+      horaires conseillés par plateforme, cadence selon la phase de sortie, angles pro en rotation.
+      L'horaire compte moins que l'accroche et la rétention : ce sont des points de départ, l'app apprend ensuite de tes expériences.</p>
+      <div class="table-wrap"><table><thead><tr><th>Statistique</th><th>Ce que l'app en fait</th><th>Source</th></tr></thead>
+      <tbody>${C.PRO_STATS.map(x => `<tr><td>${esc(x.stat)}</td><td>${esc(x.lesson)}</td><td class="muted">${esc(x.source)}</td></tr>`).join("")}</tbody></table></div>
+    </article>
+    ${CATALOG.baseline ? `<article class="card hero">
+      <h3 style="margin-top:0">Tes chiffres face aux pros</h3>
+      ${C.proComparison(CATALOG.baseline).map(row => `<div class="health-part">
+        <p style="margin:4px 0"><strong>Les pros :</strong> ${esc(row.pro)}</p>
+        <p class="muted" style="margin:4px 0"><strong>Chez toi :</strong> ${esc(row.mine)}</p>
+        <p style="margin:4px 0"><span class="badge warn">Réglage appliqué</span> ${esc(row.action)}</p></div>`).join("")}
+    </article>
+    <h2>Objectifs par palier</h2>
+    <article class="card">
+      ${C.proGoals(state, CATALOG.baseline).map(g => `<div class="health-part">
+        <div class="row between"><strong>${esc(g.label)}</strong>
+        <span class="badge ${g.reached ? "ok" : "warn"}">${g.current.toLocaleString("fr-FR")} / ${g.target.toLocaleString("fr-FR")} · ${g.percent} %</span></div>
+        <div class="meter small-meter"><i style="width:${g.percent}%"></i></div>
+        <p class="muted small" style="margin:2px 0 0">${esc(g.detail)}</p></div>`).join("")}
+    </article>` : ""}
+
     <article class="card"><h3 style="margin-top:0">Vues suivies — 7 derniers jours</h3>
       <div class="chart" role="img" aria-label="Vues suivies des sept derniers jours">
       ${dash.week.map(d => `<div class="bar"><span>${d.views}</span>
@@ -786,19 +831,30 @@ function renderVisibility() {
       <h3>Prompt animation LoreMotion</h3><pre class="copy">${esc(pack.prompts.loremotion)}</pre>
       <div class="row"><button class="btn primary" data-action="copy-pack-part" data-part="prompt-loremotion">Copier le prompt</button>
       <a class="btn" href="https://www.loremotion.com/" target="_blank" rel="noopener">Ouvrir LoreMotion</a></div>
-      <p class="muted small">Lien intégré aux légendes : ${esc(pack.link)}</p>`
+      <p class="muted small">Lien intégré aux légendes : ${esc(pack.link)}</p>
+      ${(() => { const checks = (state.packChecks || {})[selected.id] || {};
+        const cl = C.packChecklist(selected, pack, checks); return `
+      <h3>Checklist pack parfait <span class="badge ${cl.score === 100 ? "ok" : cl.score >= 70 ? "warn" : "bad"}">conformité ${cl.score} %</span></h3>
+      <div class="meter"><i style="width:${cl.score}%"></i></div>
+      <p class="muted small">${esc(cl.verdict)}. Les points vérifiables depuis le pack sont cochés automatiquement ;
+      coche les autres quand c'est fait dans ton montage/publication : c'est sauvegardé par titre.</p>
+      ${cl.items.map(item => `<div class="check plan-check ${item.done ? "done" : ""}">
+        <input type="checkbox" data-pack-check="${esc(item.key)}" data-track-id="${selected.id}"
+          ${item.done ? "checked" : ""} ${item.auto ? "disabled" : ""} aria-label="${esc(item.label)}">
+        <div><div class="check-label"><strong>${esc(item.label)}</strong>${item.auto ? ' <span class="badge ok">auto ✓</span>' : ""}</div>
+        <div class="muted small">${esc(item.detail)}</div></div></div>`).join("")}`; })()}`
       : `<p class="muted">Ajoute ou importe un titre pour générer un pack.</p>`}
     </article>
 
     <h2>Calendrier de publication — 7 jours</h2>
     <article class="card">
-      <p class="muted small">Rotation intelligente : titres récents et à fort potentiel d'abord, plateformes et angles alternés, jamais deux fois le même angle de suite.
+      <p class="muted small">Réglages pros : TikTok prioritaire (50 %), Shorts 30 %, Reels 20 %, horaires conseillés par plateforme, angles pro en rotation, jamais deux fois le même angle de suite.
       ${learning.measured >= 6 ? "Ajusté par tes expériences mesurées." : "Mode test 80/20 tant que les expériences sont peu nombreuses."}</p>
       ${calendar.length ? calendar.map(item => `<div class="check plan-check ${done[item.key] ? "done" : ""}">
         <input type="checkbox" data-visibility-key="${esc(item.key)}" ${done[item.key] ? "checked" : ""} aria-label="Publication faite ${esc(item.title)}">
-        <div style="flex:1"><div class="check-label"><strong>${fmtDate(item.date)} · ${esc(item.platform)}</strong></div>
+        <div style="flex:1"><div class="check-label"><strong>${fmtDate(item.date)} · ${esc(item.platform)} · ${esc(item.time || "")}</strong></div>
         <div>« ${esc(item.title)} » — ${esc(item.artist)} · angle ${esc(item.angle)}</div>
-        <div class="muted small">${esc(item.reason)}</div></div>
+        <div class="muted small">${esc(item.reason)} · ${esc(item.phase || "")} · cadence ${esc(item.cadence || "")}</div></div>
         <button class="btn" data-action="visibility-track" data-id="${item.trackId}">Pack</button>
       </div>`).join("") : `<p class="muted">Aucun titre actif à planifier.</p>`}
     </article>
@@ -814,7 +870,7 @@ function renderVisibility() {
           `<option value="${t.id}" ${selected && t.id === selected.id ? "selected" : ""}>${esc(t.title || "Sans titre")} — ${esc(t.artist || "")}</option>`).join("")}</select></label>
         <div class="grid two">
           <div>${selectField("Plateforme", "platform", "TikTok", C.SOCIAL_PLATFORMS)}</div>
-          <div>${selectField("Formule d'accroche", "hookType", "Question", C.CONTENT_ANGLES)}</div>
+          <div>${selectField("Angle / formule d'accroche", "hookType", "Histoire du titre", [...C.PRO_ANGLES, ...C.CONTENT_ANGLES])}</div>
           <div>${field("Date de publication", "date", today, 'type="date"')}</div>
           <div>${field("Vues à J+1", "views1", "", 'type="number" min="0" inputmode="numeric"')}</div>
           <div>${field("Vues à J+7", "views7", "", 'type="number" min="0" inputmode="numeric"')}</div>
@@ -1114,7 +1170,7 @@ document.addEventListener("click", async e => {
       toast("Expériences et leçons exportées ✓");
     }
     else if (a === "confirm-import") confirmImport();
-    else if (a === "reset-all") { if (confirm("Tout effacer et repartir des 2 titres de départ ?")) {
+    else if (a === "reset-all") { if (confirm("Tout effacer et repartir du catalogue DistroKid de 239 titres ?")) {
       state = seedState(); save(); showScreen("today"); toast("Données réinitialisées."); } }
     else if (a === "magic-link") {
       const email = document.querySelector('[data-form="login"] [name="email"]').value.trim();
@@ -1139,6 +1195,11 @@ document.addEventListener("change", e => {
   if (visibilityKey) { state.visibilityDone = state.visibilityDone || {};
     state.visibilityDone[visibilityKey] = e.target.checked; save(); renderVisibility();
     toast(e.target.checked ? "Fait ✓ progression mise à jour" : "Décoché"); }
+  const packCheck = e.target.dataset && e.target.dataset.packCheck;
+  if (packCheck) { const tid = e.target.dataset.trackId;
+    state.packChecks = state.packChecks || {}; state.packChecks[tid] = state.packChecks[tid] || {};
+    state.packChecks[tid][packCheck] = e.target.checked; save(); renderVisibility();
+    toast(e.target.checked ? "Point qualité coché ✓ conformité recalculée" : "Point décoché"); }
   const planKey = e.target.dataset && e.target.dataset.planKey;
   if (planKey) { state.tasksDone[planKey] = e.target.checked; save(); renderPilotage();
     toast(e.target.checked ? "Étape du plan faite ✓" : "Étape décochée"); }

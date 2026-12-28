@@ -131,3 +131,8 @@ pre.copy{white-space:pre-wrap;word-break:break-word;background:rgba(0,0,0,.3);bo
 #screen-visibility .check .btn{flex:0 0 auto}
 #screen-visibility select,#screen-tracks select{max-width:100%}
 @media (max-width:420px){.stat-card .score{font-size:32px}}
+
+/* V5 Méthode des pros */
+#screen-visibility table{min-width:520px}
+#screen-visibility td{line-height:1.4}
+.check input[disabled]{opacity:.75}
