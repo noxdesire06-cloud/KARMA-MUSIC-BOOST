@@ -16,7 +16,7 @@ def read(*parts):
 
 class TestFiles(unittest.TestCase):
     def test_required_files_exist(self):
-        for rel in ["index.html", "styles.css", "app.js", "core.js", "config.js",
+        for rel in ["index.html", "styles.css", "app.js", "core.js", "config.js", "catalogue.js",
                     "manifest.webmanifest", "sw.js", "icon.svg",
                     "icons/icon-192.png", "icons/icon-512.png",
                     "supabase/schema.sql", ".github/workflows/deploy.yml",
@@ -41,7 +41,7 @@ class TestFiles(unittest.TestCase):
 
     def test_service_worker_caches_shell(self):
         sw = read("sw.js")
-        for asset in ["index.html", "styles.css", "app.js", "core.js", "config.js"]:
+        for asset in ["index.html", "styles.css", "app.js", "core.js", "config.js", "catalogue.js"]:
             self.assertIn(asset, sw)
         self.assertIn("addEventListener(\"fetch\"", sw)
 
@@ -52,21 +52,25 @@ class TestFiles(unittest.TestCase):
 
     def test_six_screens_and_backup(self):
         html = read("index.html")
-        for screen in ["today", "tracks", "content", "playlists", "stats", "pilotage", "connections", "backup"]:
+        for screen in ["today", "tracks", "content", "playlists", "stats", "pilotage", "visibility", "connections", "backup"]:
             self.assertIn(f'id="screen-{screen}"', html)
         self.assertEqual(html.count("data-screen="), 6)
 
-    def test_v3_marker_and_cache_bump(self):
-        self.assertIn("V3", read("index.html"))
+    def test_v4_marker_and_cache_bump(self):
+        self.assertIn("V4", read("index.html"))
         self.assertIn("version-badge", read("index.html"))
         self.assertIn("Pilotage", read("index.html"))
         self.assertIn("Connexions", read("index.html"))
-        self.assertIn('CACHE = "karma-music-boost-v3"', read("sw.js"))
+        self.assertIn('CACHE = "karma-music-boost-v4-catalogue"', read("sw.js"))
         app = read("app.js")
         for token in ["renderPilotage", "healthScore", "nextBestAction", "recommendations",
                       "hookLab", "plan28", "regen-hooks", "copy-hook", "start-plan",
                       "renderConnections", "paste-links", "copy-pack", "share-pack",
-                      "artistAccounts", "data-account-key", "linkStatus", "searchLinks"]:
+                      "artistAccounts", "data-account-key", "linkStatus", "searchLinks",
+                      "renderVisibility", "visibilityScore", "rankedCatalog", "catalogQuery",
+                      "contentPack", "publicationCalendar", "learningInsights", "distrokidQueue",
+                      "visibilityDashboard", "mergeCatalog", "experiments", "visibilityDone",
+                      "data-visibility-key", "regen-pack", "copy-pack-part", "more-tracks"]:
             self.assertIn(token, app)
 
     def test_official_platform_links(self):
@@ -82,9 +86,13 @@ class TestFiles(unittest.TestCase):
 
     def test_seed_tracks_without_invented_data(self):
         app = read("app.js")
-        self.assertIn("J'ai longtemps cru", app)
-        self.assertIn("S1 PÆRX", app)
-        self.assertIn("ENJOY YOUR LIFE", app)
+        self.assertIn("catalogTracks()", app)
+        self.assertIn("tracks: catalogTracks()", app)
+        self.assertNotIn("S1 PÆRX", app)
+        self.assertIn("Catalogue DistroKid chargé : 239 titres ✓", app)
+        self.assertIn("CATALOG.baseline", app)
+        html = read("index.html")
+        self.assertLess(html.index("catalogue.js"), html.index("app.js"))
 
     def test_no_secrets_and_publishable_config(self):
         config = read("config.js")
@@ -115,7 +123,7 @@ class TestFiles(unittest.TestCase):
         self.assertIn(":focus-visible", css)   # accessibilité clavier
 
     def test_js_syntax(self):
-        for rel in ["app.js", "core.js", "config.js", "sw.js"]:
+        for rel in ["app.js", "core.js", "config.js", "sw.js", "catalogue.js"]:
             out = subprocess.run(["node", "--check", os.path.join(ROOT, rel)],
                                  capture_output=True, text=True)
             self.assertEqual(out.returncode, 0, rel + ": " + out.stderr)
@@ -386,6 +394,261 @@ class TestCoreLogic(unittest.TestCase):
         self.assertIn("Spotify : https://open.spotify.com/track/abc", r["pack"])
         self.assertNotIn("Deezer", r["pack"])  # aucun lien inventé
         self.assertEqual(r["emptyPack"], "")
+
+    def test_v4_massive_catalog_import_dedupes_and_paginates(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const records = Array.from({length:300}, (_, i) => ({
+            title: 'Titre ' + i, artist: i % 2 ? 'KaorMoniX' : 'S E J',
+            date: '2026-12-' + String(1 + (i % 28)).padStart(2, '0'),
+            hyperfollow: 'https://distrokid.com/hyperfollow/x/t' + i,
+            isrc: 'QT6G626' + String(10000 + i), upc: '199938' + String(100000 + i)}));
+          records.push(records[0]); // doublon ISRC dans le fichier
+          records.push({titre:'Sans ISRC', artiste:'NEXA', date:'2026-12-20'});
+          records.push({title:'Sans ISRC', artist:'nexa'}); // doublon titre+artiste
+          const existing = [{id:'old', title:'Ancien nom', artist:'KaorMoniX', isrc:'QT6G62610001', scoreManual:{}}];
+          const merged = C.mergeCatalog(existing, records, (rec, i) => 'id' + i);
+          const state = {tracks: merged.tracks, contents: [], stats: [], curators: [], tasksDone: {}};
+          const page = C.catalogQuery(state, {artist:'KaorMoniX', sort:'date', limit:30}, '2026-12-28');
+          const search = C.catalogQuery(state, {query:'QT6G62610042', limit:30}, '2026-12-28');
+          console.log(JSON.stringify({added:merged.added, updated:merged.updated, skipped:merged.skipped,
+            total:merged.total, updatedTitle:merged.tracks[0].title,
+            pageTotal:page.total, pageItems:page.items.length, artists:page.artists,
+            searchTotal:search.total, searchTitle:search.items[0].track.title}));
+        """)
+        self.assertEqual(r["total"], 301)          # 300 du fichier (dont 1 déjà présent) + 1 sans ISRC
+        self.assertEqual(r["added"], 300)
+        self.assertEqual(r["updated"], 1)          # fiche ISRC existante complétée
+        self.assertEqual(r["skipped"], 2)          # 2 doublons dans le fichier
+        self.assertEqual(r["updatedTitle"], "Titre 1")
+        self.assertEqual(r["pageItems"], 30)       # rendu paginé, fluide
+        self.assertGreater(r["pageTotal"], 100)
+        self.assertIn("KaorMoniX", r["artists"])
+        self.assertEqual(r["searchTotal"], 1)
+        self.assertEqual(r["searchTitle"], "Titre 42")
+
+    def test_v4_visibility_score_transparent_and_ranking(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const fresh = {id:'a', title:'Récent', artist:'KaorMoniX', status:'Sorti (catalogue)',
+            releaseDate:'2026-12-26', genre:'Pop', hyperfollow:'https://h', spotify:'https://s',
+            deezer:'https://d', apple:'https://a', youtube:'https://y', tiktok:'https://t', instagram:'https://i', scoreManual:{}};
+          const old = {id:'b', title:'Ancien', artist:'NEXA', status:'Sorti (catalogue)',
+            releaseDate:'2020-01-01', scoreManual:{}};
+          const state = {tracks:[old, fresh],
+            contents:[{id:'c1', trackId:'a', views:50000, shares:900, saves:700, comments:200, clicks:1500, followers:300, retention:70}],
+            stats:[{trackId:'a', date:'2026-12-27', streams:30000, listeners:10000, saves:900, playlistAdds:400}],
+            curators:[], tasksDone:{}};
+          const va = C.visibilityScore(fresh, state, '2026-12-28');
+          const vb = C.visibilityScore(old, state, '2026-12-28');
+          const ranked = C.rankedCatalog(state, '2026-12-28');
+          console.log(JSON.stringify({a:va.total, b:vb.total, parts:va.parts.map(p=>[p.key,p.points,p.max]),
+            maxSum:va.parts.reduce((s,p)=>s+p.max,0), first:ranked[0].track.title, verdict:va.verdict}));
+        """)
+        self.assertEqual(r["maxSum"], 100)
+        self.assertGreater(r["a"], 75)
+        self.assertLess(r["b"], 35)
+        self.assertEqual(r["first"], "Récent")
+        self.assertEqual([p[0] for p in r["parts"]],
+                         ["fraicheur", "liens", "clips", "stats", "pitchPlaylist"])
+
+    def test_v4_content_pack_complete_and_regenerable(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const track = {title:'La zizanie', artist:'KaorMoniX', genre:'Pop urbaine', mood:'festive',
+            story:'Une fête de quartier qui part en vrille joyeuse',
+            hyperfollow:'https://distrokid.com/hyperfollow/kaormonix/la-zizanie'};
+          const a = C.contentPack(track, 0), b = C.contentPack(track, 1);
+          const bare = C.contentPack({title:'X', artist:'Y'}, 0);
+          console.log(JSON.stringify({hooks:a.hooks.length, hookTypes:a.hooks.map(h=>h.type),
+            captions:Object.keys(a.captions),
+            allLink:Object.values(a.captions).every(c=>c.includes('hyperfollow/kaormonix')),
+            hashtags:a.captions.tiktok.includes('#kaormonix') && a.captions.tiktok.includes('#tiktokmusique'),
+            prompts:a.prompts.chatgpt.includes('9:16') && a.prompts.loremotion.includes('9:16'),
+            regenerated:JSON.stringify(a.hooks)!==JSON.stringify(b.hooks),
+            validation:a.validation.includes('rien n\\'est publié'),
+            bareLink:bare.link}));
+        """)
+        self.assertEqual(r["hooks"], 3)
+        self.assertEqual(r["captions"], ["tiktok", "instagram", "youtube"])
+        self.assertTrue(r["allLink"] and r["hashtags"] and r["prompts"])
+        self.assertTrue(r["regenerated"] and r["validation"])
+        self.assertIn("ajoute le lien HyperFollow", r["bareLink"])  # aucun lien inventé
+
+    def test_v4_calendar_rotation_and_learning(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const tracks = Array.from({length:10}, (_, i) => ({id:'t'+i, title:'Titre '+i,
+            artist: i % 2 ? 'KaorMoniX' : 'S E J', status:'Sorti (catalogue)',
+            releaseDate:'2026-12-' + String(28 - i).padStart(2,'0'),
+            hyperfollow:'https://h'+i, spotify:'https://s'+i, scoreManual:{}}));
+          const experiments = [];
+          for (let i = 0; i < 6; i++) experiments.push({id:'e'+i, trackId:'t1', artist:'KaorMoniX',
+            platform:'TikTok', hookType:'Question', date:'2026-12-21', views1:1000, views7:9000 + i});
+          experiments.push({id:'e9', trackId:'t0', artist:'S E J', platform:'YouTube Shorts',
+            hookType:'Erreur', date:'2026-12-22', views1:100, views7:300});
+          const state = {tracks, contents:[], stats:[], curators:[], tasksDone:{}, experiments};
+          const cal = C.publicationCalendar(state, '2026-12-28', 7);
+          const learn = C.learningInsights(state);
+          const bare = C.learningInsights({tracks, experiments:[]});
+          console.log(JSON.stringify({n:cal.length, dates:cal.map(c=>c.date),
+            platforms:cal.map(c=>c.platform), angles:cal.map(c=>c.angle),
+            sameAngleTwice:cal.some((c,i)=>i>0 && c.angle===cal[i-1].angle),
+            distinctTracks:new Set(cal.map(c=>c.trackId)).size,
+            bestPlatform:learn.bestPlatform.key, bestHook:learn.bestHook.key,
+            bestArtist:learn.bestArtist.key, lessons:learn.lessons,
+            protocol:bare.protocol.includes('80/20'), bareLessons:bare.lessons.length}));
+        """)
+        self.assertEqual(r["n"], 7)
+        self.assertEqual(r["dates"][0], "2026-12-28")
+        self.assertEqual(r["dates"][-1], "2027-01-03")
+        self.assertFalse(r["sameAngleTwice"])
+        self.assertGreaterEqual(r["distinctTracks"], 4)
+        self.assertEqual(r["platforms"].count("TikTok"), 6)  # appris, 1 jour d'exploration
+        self.assertEqual(r["bestPlatform"], "TikTok")
+        self.assertEqual(r["bestHook"], "Question")
+        self.assertEqual(r["bestArtist"], "KaorMoniX")
+        self.assertTrue(any("J'ai appris que" in l for l in r["lessons"]))
+        self.assertTrue(r["protocol"])
+        self.assertEqual(r["bareLessons"], 0)
+
+    def test_v4_distrokid_queue_and_dashboard(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const tracks = [
+            {id:'a', title:'Sans lien', artist:'KaorMoniX', status:'Sorti (catalogue)', releaseDate:'2026-12-20', scoreManual:{}},
+            {id:'b', title:'Prêt', artist:'S E J', status:'Sorti (catalogue)', releaseDate:'2026-12-26',
+             hyperfollow:'https://h', spotify:'https://s', deezer:'https://d', apple:'https://a',
+             youtube:'https://y', tiktok:'https://t', instagram:'https://i', scoreManual:{}},
+            {id:'c', title:'Futur', artist:'NEXA', status:'À préparer', releaseDate:'2027-01-20', scoreManual:{}}];
+          const state = {tracks,
+            contents:[{id:'c1', trackId:'b', status:'Publié', date:'2026-12-28', views:12000}],
+            stats:[], curators:[], tasksDone:{},
+            experiments:[{id:'e1', trackId:'b', platform:'TikTok', hookType:'Question',
+              date:'2026-12-28', views1:3000, views7:8000}],
+            visibilityDone:{}};
+          const queue = C.distrokidQueue(state, '2026-12-28');
+          const dash = C.visibilityDashboard(state, '2026-12-28');
+          console.log(JSON.stringify({kinds:queue.map(q=>q.kind), urls:queue.map(q=>q.url),
+            keysUnique:new Set(queue.map(q=>q.key)).size===queue.length,
+            tracks:dash.tracks, artists:dash.artists, totalViews:dash.totalViews,
+            published:dash.publishedClips, linkRate:dash.linkRate,
+            weekDays:dash.week.length, weekViews:dash.week[6].views,
+            top:dash.top[0].track.title}));
+        """)
+        self.assertIn("HyperFollow", r["kinds"])
+        self.assertIn("Playlist Spotlight", r["kinds"])
+        self.assertIn("Wheel of Playlist", r["kinds"])
+        self.assertIn("Pitch Spotify", r["kinds"])
+        self.assertTrue(all(u.startswith("https://") for u in r["urls"]))
+        self.assertTrue(r["keysUnique"])
+        self.assertEqual(r["tracks"], 3)
+        self.assertEqual(r["totalViews"], 20000)
+        self.assertEqual(r["published"], 1)
+        self.assertEqual(r["weekDays"], 7)
+        self.assertEqual(r["weekViews"], 20000)
+        self.assertEqual(r["top"], "Prêt")
+
+    def test_catalogue_distrokid_reel_239_titres(self):
+        r = self.run_node("""
+          const cat = require('./catalogue.js');
+          const artists = {};
+          for (const t of cat.tracks) artists[t.artist] = (artists[t.artist] || 0) + 1;
+          const linkFields = ['hyperfollow','spotify','deezer','apple','youtube','tiktok','instagram'];
+          const withLinks = cat.tracks.filter(t => linkFields.some(f => t[f]));
+          const byTitle = Object.fromEntries(cat.tracks.map(t => [t.title, t]));
+          console.log(JSON.stringify({
+            total: cat.total, n: cat.tracks.length, artists,
+            ranksOk: cat.tracks.every((t, i) => t.catalogRank === i + 1),
+            first: cat.tracks[0], last: cat.tracks[238],
+            longtemps: byTitle["J'ai longtemps cru"], enjoy: byTitle['Enjoy your life'],
+            withLinks: withLinks.map(t => t.title),
+            withIsrc: cat.tracks.filter(t => t.isrc).length,
+            withUpc: cat.tracks.filter(t => t.upc).length,
+            withDate: cat.tracks.filter(t => t.releaseDate).length,
+            baseline: cat.baseline}));
+        """)
+        self.assertEqual(r["total"], 239)
+        self.assertEqual(r["n"], 239)
+        self.assertEqual(r["artists"], {"KaorMoniX": 7, "SEMPER REX": 5, "S E J": 100,
+                                         "KarManoX": 33, "E J S": 94})
+        self.assertTrue(r["ranksOk"])
+        self.assertEqual(r["first"]["title"], "La zizanie")
+        self.assertEqual(r["first"]["artist"], "KaorMoniX")
+        self.assertEqual(r["first"]["status"], "En cours de traitement")
+        self.assertEqual(r["first"]["isrc"], "QT6G62600169")
+        self.assertEqual(r["first"]["hyperfollow"],
+                         "https://distrokid.com/hyperfollow/kaormonix/la-zizanie")
+        self.assertEqual(r["last"]["title"], "J ai pas envie")
+        self.assertEqual(r["last"]["artist"], "S E J")
+        self.assertEqual(r["last"]["releaseDate"], "2025-12-26")
+        self.assertEqual(r["last"]["upc"], "199938785506")
+        self.assertEqual(r["last"]["isrc"], "QT6G92539532")
+        self.assertEqual(r["last"]["spotify"],
+                         "https://open.spotify.com/album/6z9fXqIwD1y3oJjU6T7w0m")
+        self.assertEqual(r["last"]["apple"],
+                         "https://music.apple.com/us/album/j-ai-pas-envie-single/1864307137?uo=4")
+        self.assertEqual(r["last"]["deezer"], "https://www.deezer.com/album/882711592")
+        self.assertEqual(r["last"]["hyperfollow"],
+                         "https://distrokid.com/hyperfollow/sej1/j-ai-pas-envie")
+        self.assertEqual(r["longtemps"]["artist"], "SEMPER REX")
+        self.assertEqual(r["enjoy"]["artist"], "KarManoX")
+        # Rien d'inventé : seuls les deux titres vérifiés portent liens/codes/date.
+        self.assertEqual(sorted(r["withLinks"]), ["J ai pas envie", "La zizanie"])
+        self.assertEqual(r["withIsrc"], 2)
+        self.assertEqual(r["withUpc"], 1)
+        self.assertEqual(r["withDate"], 1)
+        self.assertEqual(r["baseline"]["date"], "2026-12-28")
+        self.assertEqual(r["baseline"]["days365"], 36830)
+        self.assertEqual(r["baseline"]["days90"], 20668)
+        self.assertEqual(r["baseline"]["days30"], 2241)
+        self.assertEqual(r["baseline"]["days7"], 61)
+        self.assertEqual(r["baseline"]["dominantPlatform"], "TikTok")
+        self.assertEqual(r["baseline"]["peakViews"], 9783)
+
+    def test_migration_catalogue_sans_doublon_ni_ecrasement(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const cat = require('./catalogue.js');
+          const existing = [
+            {id:'old1', title:"J'ai longtemps cru", artist:'S1 PÆRX', status:'Sorti (catalogue)',
+             genre:'Genre saisi par Eric-James', hyperfollow:'https://exemple.test/mon-lien',
+             scoreManual:{hook:'8'}},
+            {id:'old2', title:'ENJOY YOUR LIFE', artist:'Eric James', status:'À préparer',
+             genre:'Funk / rap', mood:'joyeuse, envie de vivre', scoreManual:{}},
+            {id:'perso', title:'Mon titre perso', artist:'Eric James', status:'À préparer', scoreManual:{}}];
+          const m = C.migrateCatalog(existing, cat.tracks, rec => 'dk-' + rec.catalogRank);
+          const identities = m.tracks.map(t => C.catalogIdentity(t));
+          const old1 = m.tracks.find(t => t.id === 'old1');
+          const old2 = m.tracks.find(t => t.id === 'old2');
+          const zizanie = m.tracks.find(t => t.title === 'La zizanie');
+          console.log(JSON.stringify({added:m.added, total:m.total,
+            uniqueIdentities:new Set(identities).size,
+            old1Artist:old1.artist, old1Genre:old1.genre, old1Link:old1.hyperfollow,
+            old1Rank:old1.catalogRank, old1Hook:old1.scoreManual.hook,
+            old2Artist:old2.artist, old2Rank:old2.catalogRank, old2Genre:old2.genre,
+            zizanieId:zizanie.id, zizanieRank:zizanie.catalogRank}));
+        """)
+        self.assertEqual(r["added"], 237)       # 239 - 2 anciens titres fusionnés
+        self.assertEqual(r["total"], 240)       # 239 catalogue + 1 titre perso conservé
+        self.assertEqual(r["uniqueIdentities"], 240)
+        self.assertEqual(r["old1Artist"], "SEMPER REX")
+        self.assertEqual(r["old1Genre"], "Genre saisi par Eric-James")   # pas écrasé
+        self.assertEqual(r["old1Link"], "https://exemple.test/mon-lien") # pas écrasé
+        self.assertEqual(r["old1Rank"], 15)
+        self.assertEqual(r["old1Hook"], "8")
+        self.assertEqual(r["old2Artist"], "KarManoX")
+        self.assertEqual(r["old2Rank"], 20)
+        self.assertEqual(r["old2Genre"], "Funk / rap")
+        self.assertEqual(r["zizanieId"], "dk-1")
+        self.assertEqual(r["zizanieRank"], 1)
+        # Drapeau de migration persisté : pas de réinjection après suppression.
+        app = read("app.js")
+        self.assertIn('const CATALOG_MIGRATION = "distrokid-239-v1"', app)
+        self.assertIn("catalogMigration: CATALOG_MIGRATION", app)
+        self.assertIn("s.catalogMigration === CATALOG_MIGRATION) return null", app)
+        self.assertIn("s.catalogMigration = CATALOG_MIGRATION", app)
+
 
 
 if __name__ == "__main__":

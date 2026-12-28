@@ -1,6 +1,8 @@
 /* KARMA Music Boost — application locale d'abord, Supabase optionnel. */
 "use strict";
 const C = window.KMBCore;
+const CATALOG = window.KMB_CATALOG || { tracks: [], baseline: null };
+const CATALOG_MIGRATION = "distrokid-239-v1";
 const CFG = window.KARMA_MUSIC_CONFIG || {};
 const LS_KEY = "karma-music-boost-v1";
 const SESSION_KEY = "karma-music-boost-session";
@@ -50,7 +52,7 @@ const ARTIST_ACCOUNTS = [
   ["tiktok", "Compte TikTok artiste prêt", "https://www.tiktok.com/",
    "Bio avec le lien HyperFollow, sons officiels rattachés à tes clips."]
 ];
-const TRACK_STATUSES = ["À préparer", "En production", "Déposé DistroKid", "Pitché", "Pré-save ouvert", "Sorti (catalogue)", "En pause"];
+const TRACK_STATUSES = ["À préparer", "En production", "Déposé DistroKid", "En cours de traitement", "Pitché", "Pré-save ouvert", "Sorti (catalogue)", "En pause"];
 const HOOKS = ["Refrain immédiat", "Phrase-histoire", "Performance"];
 const CONTENT_PLATFORMS = ["TikTok", "Instagram Reels", "YouTube Shorts", "YouTube", "Autre"];
 const CONTENT_STATUSES = ["Idée", "À tourner", "Monté", "Programmé", "Publié", "Écarté"];
@@ -59,19 +61,36 @@ const STAT_PLATFORMS = ["Spotify", "Deezer", "Apple Music", "YouTube", "TikTok",
 
 function blankTrack(patch) {
   return Object.assign({
-    id: uid(), title: "", artist: "Eric James", status: "À préparer", releaseDate: "",
+    id: uid(), title: "", artist: "Eric James", status: "À préparer", releaseDate: "", catalogRank: "",
     genre: "", mood: "", story: "", comparables: "", isrc: "", upc: "", chorusStart: "",
     hyperfollow: "", spotify: "", deezer: "", apple: "", youtube: "", tiktok: "", instagram: "",
     scoreManual: { hook: "", intention: "", conversion: "", fit: "", exploit: "" }
   }, patch || {});
 }
+/* Catalogue DistroKid réel (catalogue.js) : 239 singles, rang 1 = plus récent. */
+function catalogTracks() {
+  return (CATALOG.tracks || []).map(rec => blankTrack(Object.assign({}, rec, {
+    id: "dk-" + rec.catalogRank,
+    /* Infos déjà connues de l'ancien titre de départ, conservées telles quelles. */
+    ...(rec.title === "Enjoy your life" ? { genre: "Funk / rap", mood: "joyeuse, envie de vivre" } : {})
+  })));
+}
+/* Migration unique : fusionne le catalogue sans écraser les données saisies.
+   Le drapeau persisté évite toute réinjection si l'utilisateur supprime des titres. */
+function migrateStateCatalog(s) {
+  if (!s || s.catalogMigration === CATALOG_MIGRATION) return null;
+  const merged = C.migrateCatalog(s.tracks || [], CATALOG.tracks || [], rec => "dk-" + rec.catalogRank);
+  s.tracks = merged.tracks.map(t => blankTrack(Object.assign({}, t, { id: t.id })));
+  s.catalogMigration = CATALOG_MIGRATION;
+  return merged;
+}
+let catalogToastPending = false;
 function seedState() {
   return {
-    version: 3, lastBackup: "", tasksDone: {}, plan28: null, hookSeed: 0, hookTrackId: "", artistAccounts: {},
-    tracks: [
-      blankTrack({ title: "J'ai longtemps cru", artist: "S1 PÆRX", status: "Sorti (catalogue)" }),
-      blankTrack({ title: "ENJOY YOUR LIFE", artist: "Eric James", status: "À préparer", genre: "Funk / rap", mood: "joyeuse, envie de vivre" })
-    ],
+    version: 4, lastBackup: "", tasksDone: {}, plan28: null, hookSeed: 0, hookTrackId: "", artistAccounts: {},
+    experiments: [], visibilityDone: {}, contentSeed: 0, visibilityTrackId: "",
+    catalogMigration: CATALOG_MIGRATION,
+    tracks: catalogTracks(),
     contents: [], stats: [],
     curators: [
       { id: uid(), kind: "personnelle", name: "L'essentiel d'Eric James", playlist: "L'essentiel d'Eric James", platform: "Spotify", genre: "Mes titres phares", contact: "", status: "À créer", sentDate: "", followDate: "", replyDate: "", result: "30 % mes titres / 70 % artistes compatibles" },
@@ -82,21 +101,24 @@ function seedState() {
 }
 let state = loadState();
 let editingTrack = null, editingContent = null, editingCurator = null, editingStat = null;
-let trackQuery = "", trackFilter = "Tous", statsTrackId = "", pendingImport = null;
+let trackQuery = "", trackFilter = "Tous", trackArtist = "Tous", trackSort = "score", trackLimit = 30, statsTrackId = "", pendingImport = null;
 let connectionsTrackId = "", lastPasteHtml = "";
 
 function loadState() {
   try {
     const raw = localStorage.getItem(LS_KEY);
-    if (!raw) return seedState();
+    if (!raw) { catalogToastPending = true; return seedState(); }
     const s = JSON.parse(raw);
-    if (!s || !Array.isArray(s.tracks)) return seedState();
+    if (!s || !Array.isArray(s.tracks)) { catalogToastPending = true; return seedState(); }
     s.contents = s.contents || []; s.curators = s.curators || []; s.stats = s.stats || [];
     s.tasksDone = s.tasksDone || {}; s.lastBackup = s.lastBackup || "";
     s.plan28 = s.plan28 || null; s.hookSeed = s.hookSeed || 0; s.hookTrackId = s.hookTrackId || "";
-    s.artistAccounts = s.artistAccounts || {};
+    s.artistAccounts = s.artistAccounts || {}; s.experiments = s.experiments || [];
+    s.visibilityDone = s.visibilityDone || {}; s.contentSeed = s.contentSeed || 0;
+    s.visibilityTrackId = s.visibilityTrackId || ""; s.version = 4;
+    if (migrateStateCatalog(s)) catalogToastPending = true;
     return s;
-  } catch (e) { return seedState(); }
+  } catch (e) { catalogToastPending = true; return seedState(); }
 }
 function save() {
   try { localStorage.setItem(LS_KEY, JSON.stringify(state)); }
@@ -152,12 +174,13 @@ function priorityActions() {
 function showScreen(name) {
   document.querySelectorAll(".screen").forEach(s => s.hidden = s.id !== "screen-" + name);
   document.querySelectorAll(".bottom-nav button").forEach(b => b.classList.toggle("active", b.dataset.screen === name));
-  ({ today: renderToday, tracks: renderTracks, content: renderContent, playlists: renderPlaylists, stats: renderStats, pilotage: renderPilotage, connections: renderConnections, backup: renderBackup })[name]();
+  ({ today: renderToday, tracks: renderTracks, content: renderContent, playlists: renderPlaylists, stats: renderStats, pilotage: renderPilotage, visibility: renderVisibility, connections: renderConnections, backup: renderBackup })[name]();
   window.scrollTo({ top: 0 });
 }
 document.querySelectorAll(".bottom-nav button").forEach(b => b.addEventListener("click", () => showScreen(b.dataset.screen)));
 $("#open-backup").addEventListener("click", () => showScreen("backup"));
 $("#open-connections").addEventListener("click", () => showScreen("connections"));
+$("#open-visibility").addEventListener("click", () => showScreen("visibility"));
 
 /* ---------- Aujourd'hui ---------- */
 function renderToday() {
@@ -197,10 +220,16 @@ function renderToday() {
       <button class="btn primary" data-action="goto" data-screen="pilotage">Ouvrir le Pilotage</button>
     </article>`; })()}
     <article class="card hero">
-      <span class="badge">🔗 Connexions V3</span>
+      <span class="badge">🔗 Connexions V4</span>
       <h3>DistroKid et plateformes reliés</h3>
       <p class="muted">Ouvre DistroKid, HyperFollow et tes comptes artistes en un tap. Colle un lien copié là-bas : il se range tout seul dans le bon titre.</p>
       <button class="btn primary big-btn" data-action="goto" data-screen="connections">Ouvrir les Connexions →</button>
+    </article>
+    <article class="card hero">
+      <span class="badge">🚀 Moteur de visibilité V4</span>
+      <h3>Catalogue, contenu et apprentissage automatisés</h3>
+      <p class="muted">${state.tracks.length} titre(s) suivis · Top à pousser, calendrier 7 jours, packs prêts à valider et leçons tirées de tes expériences.</p>
+      <button class="btn primary big-btn" data-action="goto" data-screen="visibility">Ouvrir le moteur →</button>
     </article>
     <h2>Ouvrir mes plateformes</h2>
     <div class="grid links">${PLATFORM_LINKS.map(([n, u]) =>
@@ -259,6 +288,8 @@ function trackCard(t) {
     <div class="meter"><i style="width:${s.total}%"></i></div>
     <p class="small"><span class="badge ${s.total >= 75 ? "ok" : s.total >= 45 ? "warn" : ""}">${esc(s.verdict)}</span></p>
     <p class="muted small">Accroche ${s.parts.hook} · Intention ${s.parts.intention} · Conversion ${s.parts.conversion} · Adéquation ${s.parts.fit} · Exploitation ${s.parts.exploit}</p>
+    ${(() => { const v = C.visibilityScore(t, state, todayISO()); return `<p class="small"><span class="badge ${v.total >= 55 ? "ok" : v.total >= 35 ? "warn" : ""}">🚀 Potentiel visibilité ${v.total}/100</span>
+    <span class="muted">${esc(v.verdict)} · ${v.parts.map(p => esc(p.label) + " " + p.points + "/" + p.max).join(" · ")}</span></p>`; })()}
     <div class="chips" aria-label="État des liens du titre">${C.linkStatus(t).map(l =>
       `<span class="chip ${l.present ? "on" : "off"}">${l.present ? "✓" : "○"} ${esc(l.label)}</span>`).join("")}</div>
     ${links.length ? `<div class="row">${links.map(([n, u]) => `<a class="btn" href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>` : ""}
@@ -301,19 +332,34 @@ function trackCard(t) {
   </article>`;
 }
 function renderTracks() {
-  const list = state.tracks.filter(t =>
-    (trackFilter === "Tous" || t.status === trackFilter) &&
-    (t.title + " " + t.artist + " " + t.genre).toLowerCase().includes(trackQuery.toLowerCase()));
+  const result = C.catalogQuery(state, {
+    query: trackQuery, artist: trackArtist, status: trackFilter,
+    sort: trackSort, limit: trackLimit, offset: 0
+  }, todayISO());
+  const list = result.items.map(x => x.track);
   $("#screen-tracks").innerHTML = `
     <h1>Titres</h1>
-    <p class="muted">Ton catalogue DistroKid, ses dates, ses pitchs et son calendrier automatique.</p>
-    <label>Rechercher<input id="track-search" type="search" value="${esc(trackQuery)}" placeholder="Titre, artiste, genre…"></label>
-    ${selectField("Filtrer par statut", "track-filter", trackFilter, ["Tous", ...TRACK_STATUSES])}
-    <div class="row" style="margin-top:12px"><button class="btn primary" data-action="new-track">+ Nouveau titre</button></div>
+    <p class="muted">Ton catalogue DistroKid complet : recherche instantanée, filtres par artiste, tri par potentiel de visibilité. Affichage limité pour rester fluide sur ton téléphone.</p>
+    <label>Rechercher<input id="track-search" type="search" value="${esc(trackQuery)}" placeholder="Titre, artiste, genre, ISRC, UPC…"></label>
+    <div class="grid two">
+      <div>${selectField("Filtrer par artiste", "track-artist", trackArtist, ["Tous", ...result.artists])}</div>
+      <div>${selectField("Filtrer par statut", "track-filter", trackFilter, ["Tous", ...TRACK_STATUSES])}</div>
+      <div><label>Trier<select id="track-sort">
+        <option value="score" ${trackSort === "score" ? "selected" : ""}>Potentiel de visibilité</option>
+        <option value="date" ${trackSort === "date" ? "selected" : ""}>Date de sortie récente</option>
+        <option value="title" ${trackSort === "title" ? "selected" : ""}>Titre A → Z</option>
+      </select></label></div>
+    </div>
+    <p class="muted small">${result.total} titre(s) trouvé(s) · ${list.length} affiché(s) sur ${state.tracks.length} au catalogue.</p>
+    <div class="row" style="margin-top:12px"><button class="btn primary" data-action="new-track">+ Nouveau titre</button>
+    <button class="btn" data-action="goto" data-screen="visibility">🚀 Top à pousser</button></div>
     ${editingTrack ? trackForm(trackById(editingTrack) || blankTrack({ id: editingTrack })) : ""}
-    ${list.length ? list.map(trackCard).join("") : `<div class="empty">Aucun titre ne correspond.</div>`}`;
-  $("#track-search").addEventListener("input", e => { trackQuery = e.target.value; renderTracks(); const i = $("#track-search"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); });
-  $('select[name="track-filter"]').addEventListener("change", e => { trackFilter = e.target.value; renderTracks(); });
+    ${list.length ? list.map(trackCard).join("") : `<div class="empty">Aucun titre ne correspond.</div>`}
+    ${result.total > list.length ? `<button class="btn primary big-btn" data-action="more-tracks">Afficher 30 titres de plus (${result.total - list.length} restants)</button>` : ""}`;
+  $("#track-search").addEventListener("input", e => { trackQuery = e.target.value; trackLimit = 30; renderTracks(); const i = $("#track-search"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); });
+  $('select[name="track-filter"]').addEventListener("change", e => { trackFilter = e.target.value; trackLimit = 30; renderTracks(); });
+  $('select[name="track-artist"]').addEventListener("change", e => { trackArtist = e.target.value; trackLimit = 30; renderTracks(); });
+  $("#track-sort").addEventListener("change", e => { trackSort = e.target.value; trackLimit = 30; renderTracks(); });
 }
 
 /* ---------- Contenu ---------- */
@@ -502,7 +548,7 @@ function renderPilotage() {
     ? C.plan28(state, planTrack, state.plan28.startDate) : [];
   const planDone = plan.filter(s => state.tasksDone[s.key]).length;
   $("#screen-pilotage").innerHTML = `
-    <h1>Pilotage <span class="version-badge">V3</span></h1>
+    <h1>Pilotage <span class="version-badge">V4</span></h1>
     <p class="muted">Analyse automatique de tes données réelles. Aucun chiffre inventé : si une donnée manque, l'application te dit exactement quoi saisir.</p>
     <article class="card hero">
       <div class="row between"><div><span class="badge">Score de santé</span>
@@ -592,7 +638,7 @@ function renderConnections() {
   const accounts = state.artistAccounts || {};
   const claimed = ARTIST_ACCOUNTS.filter(([k]) => accounts[k]).length;
   $("#screen-connections").innerHTML = `
-    <h1>Connexions <span class="version-badge">V3</span></h1>
+    <h1>Connexions <span class="version-badge">V4</span></h1>
     <p class="muted">Tout est relié à DistroKid et à tes plateformes par des boutons directs officiels.
     DistroKid ne propose pas de connexion automatique aux applications : tu te connectes sur leur site,
     <strong>aucun mot de passe n'est demandé ni stocké ici</strong>. Copie un lien là-bas, colle-le ci-dessous, il se range tout seul.</p>
@@ -658,6 +704,152 @@ async function sharePack(t) {
   copyText(pack, "Pack de liens");
 }
 
+/* ---------- Moteur de visibilité V4 ---------- */
+function renderVisibility() {
+  const today = todayISO();
+  const dash = C.visibilityDashboard(state, today);
+  const ranked = C.rankedCatalog(state, today);
+  if (!state.visibilityTrackId || !trackById(state.visibilityTrackId))
+    state.visibilityTrackId = ranked[0] ? ranked[0].track.id : (state.tracks[0] ? state.tracks[0].id : "");
+  const selected = trackById(state.visibilityTrackId);
+  const pack = selected ? C.contentPack(selected, state.contentSeed || 0) : null;
+  const calendar = C.publicationCalendar(state, today, 7);
+  const learning = C.learningInsights(state);
+  const queue = C.distrokidQueue(state, today);
+  const maxWeek = Math.max(1, ...dash.week.map(d => d.views));
+  const done = state.visibilityDone || {};
+  $("#screen-visibility").innerHTML = `
+    <h1>Moteur de visibilité <span class="version-badge">V4</span></h1>
+    <p class="muted">L'application gère le catalogue, classe les titres, prépare le contenu, planifie la semaine et apprend de tes résultats.
+    <strong>Rien n'est publié sans ta validation</strong> : chaque pack se copie, s'ouvre dans l'application cible, et c'est ton tap qui publie.</p>
+
+    <h2>Tableau de bord visibilité</h2>
+    <div class="grid two">
+      <article class="card stat-card"><span class="badge">Catalogue</span><div class="score">${dash.tracks}</div>
+        <p class="muted small">titres · ${dash.artists} artiste(s)</p></article>
+      <article class="card stat-card"><span class="badge">Vues suivies</span><div class="score">${dash.totalViews}</div>
+        <p class="muted small">${dash.publishedClips} clip(s) publié(s)/testé(s) · vues saisies ou importées</p></article>
+      <article class="card stat-card"><span class="badge">Liens complets</span><div class="score">${dash.linkRate}<small class="muted" style="font-size:16px">%</small></div>
+        <p class="muted small">${dash.linkPresent}/${dash.linkTotal} liens plateformes présents</p>
+        <div class="meter"><i style="width:${dash.linkRate}%"></i></div></article>
+      <article class="card stat-card"><span class="badge">Semaine</span><div class="score">${dash.calendarDone}/${dash.calendarTotal}</div>
+        <p class="muted small">publications du calendrier cochées faites</p>
+        <div class="meter"><i style="width:${dash.calendarTotal ? dash.calendarDone / dash.calendarTotal * 100 : 0}%"></i></div></article>
+    </div>
+    ${CATALOG.baseline ? `<article class="card hero">
+      <span class="badge">Repère DistroKid · ${esc(fmtDate(CATALOG.baseline.date))}</span>
+      <h3 style="margin-top:6px">Baseline de visibilité du catalogue</h3>
+      <p class="muted">${esc(CATALOG.baseline.label)} relevée dans ton compte, tous titres confondus :
+      <strong>${CATALOG.baseline.days365.toLocaleString("fr-FR")}</strong> vues sur 365 jours ·
+      <strong>${CATALOG.baseline.days90.toLocaleString("fr-FR")}</strong> sur 90 jours ·
+      <strong>${CATALOG.baseline.days30.toLocaleString("fr-FR")}</strong> sur 30 jours ·
+      <strong>${CATALOG.baseline.days7.toLocaleString("fr-FR")}</strong> sur 7 jours.</p>
+      <p class="muted small">Plateforme dominante : ${esc(CATALOG.baseline.dominantPlatform)} ·
+      pic de ${CATALOG.baseline.peakViews.toLocaleString("fr-FR")} vues la ${esc(CATALOG.baseline.peakWeek)}.
+      Repère global daté, pas une statistique par titre : tes relevés saisis restent la référence pour décider.</p>
+    </article>` : ""}
+    <article class="card"><h3 style="margin-top:0">Vues suivies — 7 derniers jours</h3>
+      <div class="chart" role="img" aria-label="Vues suivies des sept derniers jours">
+      ${dash.week.map(d => `<div class="bar"><span>${d.views}</span>
+        <i style="height:${Math.max(4, d.views / maxWeek * 84)}px"></i><span>${esc(d.date.slice(5))}</span></div>`).join("")}
+      </div><p class="muted small">Basé uniquement sur les vues que tu saisis dans Contenu et les expériences ci-dessous.</p></article>
+
+    <h2>Top à pousser</h2>
+    ${dash.top.length ? dash.top.map(({ track, visibility }, i) => `<article class="card ${i === 0 ? "hero" : ""}">
+      <div class="row between"><div><strong>${i + 1}. ${esc(track.title || "Sans titre")}</strong>
+      <p class="muted small">${esc(track.artist || "")}${track.releaseDate ? " · " + fmtDate(track.releaseDate) : ""} · ${esc(visibility.verdict)}</p></div>
+      <div class="score" style="font-size:32px">${visibility.total}<small class="muted" style="font-size:14px">/100</small></div></div>
+      <div class="meter"><i style="width:${visibility.total}%"></i></div>
+      <p class="muted small">${visibility.parts.map(p => esc(p.label) + " " + p.points + "/" + p.max + " (" + esc(p.detail) + ")").join(" · ")}</p>
+      <button class="btn" data-action="visibility-track" data-id="${track.id}">Préparer le pack de ce titre</button>
+    </article>`).join("") : `<div class="empty">Importe ton catalogue DistroKid dans Import / Sauvegarde pour activer le classement.</div>`}
+
+    <h2>Machine à contenu réseaux</h2>
+    <article class="card hero">
+      <label>Titre à promouvoir<select id="visibility-track">${state.tracks.map(t =>
+        `<option value="${t.id}" ${selected && t.id === selected.id ? "selected" : ""}>${esc(t.title || "Sans titre")} — ${esc(t.artist || "")}</option>`).join("")}</select></label>
+      ${selected && pack ? `
+      <p class="muted small">${esc(pack.validation)}</p>
+      <button class="btn primary big-btn" data-action="regen-pack">↻ Régénérer le pack complet</button>
+      <h3>3 accroches</h3>
+      ${pack.hooks.map((h, i) => `<div class="hook-card"><span class="badge">${esc(h.type)}</span>
+        <p class="hook-text">${esc(h.text)}</p>
+        <button class="btn" data-action="copy-pack-part" data-part="hook-${i}">Copier l'accroche</button></div>`).join("")}
+      ${[["tiktok", "TikTok", "https://www.tiktok.com/"], ["instagram", "Instagram Reels", "https://www.instagram.com/"],
+         ["youtube", "YouTube Shorts", "https://studio.youtube.com/"]].map(([key, label, url]) => `
+        <h3>Légende ${label}</h3><pre class="copy">${esc(pack.captions[key])}</pre>
+        <div class="row"><button class="btn primary" data-action="copy-pack-part" data-part="caption-${key}">Copier la légende</button>
+        <a class="btn" href="${url}" target="_blank" rel="noopener">Ouvrir ${label}</a></div>`).join("")}
+      <h3>Prompt image ChatGPT</h3><pre class="copy">${esc(pack.prompts.chatgpt)}</pre>
+      <div class="row"><button class="btn primary" data-action="copy-pack-part" data-part="prompt-chatgpt">Copier le prompt</button>
+      <a class="btn" href="https://chatgpt.com/" target="_blank" rel="noopener">Ouvrir ChatGPT</a></div>
+      <h3>Prompt animation LoreMotion</h3><pre class="copy">${esc(pack.prompts.loremotion)}</pre>
+      <div class="row"><button class="btn primary" data-action="copy-pack-part" data-part="prompt-loremotion">Copier le prompt</button>
+      <a class="btn" href="https://www.loremotion.com/" target="_blank" rel="noopener">Ouvrir LoreMotion</a></div>
+      <p class="muted small">Lien intégré aux légendes : ${esc(pack.link)}</p>`
+      : `<p class="muted">Ajoute ou importe un titre pour générer un pack.</p>`}
+    </article>
+
+    <h2>Calendrier de publication — 7 jours</h2>
+    <article class="card">
+      <p class="muted small">Rotation intelligente : titres récents et à fort potentiel d'abord, plateformes et angles alternés, jamais deux fois le même angle de suite.
+      ${learning.measured >= 6 ? "Ajusté par tes expériences mesurées." : "Mode test 80/20 tant que les expériences sont peu nombreuses."}</p>
+      ${calendar.length ? calendar.map(item => `<div class="check plan-check ${done[item.key] ? "done" : ""}">
+        <input type="checkbox" data-visibility-key="${esc(item.key)}" ${done[item.key] ? "checked" : ""} aria-label="Publication faite ${esc(item.title)}">
+        <div style="flex:1"><div class="check-label"><strong>${fmtDate(item.date)} · ${esc(item.platform)}</strong></div>
+        <div>« ${esc(item.title)} » — ${esc(item.artist)} · angle ${esc(item.angle)}</div>
+        <div class="muted small">${esc(item.reason)}</div></div>
+        <button class="btn" data-action="visibility-track" data-id="${item.trackId}">Pack</button>
+      </div>`).join("") : `<p class="muted">Aucun titre actif à planifier.</p>`}
+    </article>
+
+    <h2>Apprentissage par expérience</h2>
+    <article class="card">
+      ${learning.lessons.length ? `<ul class="reco-list">${learning.lessons.map(l => `<li>${esc(l)}</li>`).join("")}</ul>`
+        : `<p class="muted">Aucune leçon pour l'instant : publie, puis saisis les vues à J+1 et J+7. L'application déduira la meilleure plateforme, accroche, artiste et jour.</p>`}
+      ${learning.protocol ? `<p><span class="badge warn">Test 80/20</span> ${esc(learning.protocol)}</p>` : ""}
+      <p class="muted small">${learning.measured} expérience(s) mesurée(s). Les leçons ajustent le calendrier dès 3 mesures par catégorie.</p>
+      <form data-form="experiment">
+        <label>Titre<select name="trackId">${state.tracks.map(t =>
+          `<option value="${t.id}" ${selected && t.id === selected.id ? "selected" : ""}>${esc(t.title || "Sans titre")} — ${esc(t.artist || "")}</option>`).join("")}</select></label>
+        <div class="grid two">
+          <div>${selectField("Plateforme", "platform", "TikTok", C.SOCIAL_PLATFORMS)}</div>
+          <div>${selectField("Formule d'accroche", "hookType", "Question", C.CONTENT_ANGLES)}</div>
+          <div>${field("Date de publication", "date", today, 'type="date"')}</div>
+          <div>${field("Vues à J+1", "views1", "", 'type="number" min="0" inputmode="numeric"')}</div>
+          <div>${field("Vues à J+7", "views7", "", 'type="number" min="0" inputmode="numeric"')}</div>
+        </div>
+        <button class="btn primary big-btn" type="submit">Enregistrer l'expérience</button>
+      </form>
+      ${(state.experiments || []).length ? `<h3>Journal d'expériences</h3>
+        ${(state.experiments || []).slice().reverse().slice(0, 20).map(e => {
+          const t = trackById(e.trackId);
+          return `<div class="check"><div style="flex:1"><strong>« ${esc(t ? t.title : e.title || "Titre supprimé")} »</strong>
+          <div class="muted small">${fmtDate(e.date)} · ${esc(e.platform)} · accroche ${esc(e.hookType)} · J+1 : ${esc(e.views1 || "—")} vues · J+7 : ${esc(e.views7 || "—")} vues</div></div>
+          <button class="btn ghost" data-action="delete-experiment" data-id="${e.id}" aria-label="Supprimer l'expérience">✕</button></div>`;
+        }).join("")}
+        <button class="btn" data-action="export-experiments">Exporter les expériences et leçons</button>` : ""}
+    </article>
+
+    <h2>File d'actions DistroKid</h2>
+    <article class="card">
+      <p class="muted small">Actions promo générées depuis l'état réel du catalogue. Ouvre DistroKid, fais l'action, coche : c'est persisté.
+      Aucun placement payé garanti, aucun faux stream.</p>
+      ${queue.length ? queue.map(item => `<div class="check plan-check ${done[item.key] ? "done" : ""}">
+        <input type="checkbox" data-visibility-key="${esc(item.key)}" ${done[item.key] ? "checked" : ""} aria-label="${esc(item.title)}">
+        <div style="flex:1"><span class="badge">${esc(item.kind)}</span>
+        <div class="check-label"><strong>${esc(item.title)}</strong></div>
+        <div class="muted small">${esc(item.detail)}</div></div>
+        <a class="btn" href="${esc(item.url)}" target="_blank" rel="noopener">${esc(item.cta)}</a>
+      </div>`).join("") : `<p class="muted">Aucune action DistroKid en attente.</p>`}
+    </article>`;
+  const sel = $("#visibility-track");
+  if (sel) sel.addEventListener("change", e => {
+    state.visibilityTrackId = e.target.value; save(); renderVisibility();
+    toast("Pack préparé pour « " + (trackById(e.target.value)?.title || "") + " » ✓");
+  });
+}
+
 /* ---------- Import / Sauvegarde / Supabase ---------- */
 const supabaseConfigured = () => !!(CFG.supabaseUrl && CFG.supabasePublishableKey);
 function session() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch (e) { return null; } }
@@ -673,10 +865,14 @@ function renderBackup() {
       <button class="btn" data-action="export-ics">Calendrier .ics</button>
     </div></article>
     <article class="card"><h3 style="margin-top:0">Importer</h3>
-      <p class="muted small">CSV titres : colonnes title,artist,status,releaseDate,genre,mood,story,comparables,isrc,upc,chorusStart,hyperfollow,spotify,deezer,apple,youtube,tiktok,instagram.<br>
+      <p class="muted small"><strong>Catalogue DistroKid massif (JSON ou CSV, centaines de titres) :</strong>
+      champs <code>title, artist, date, hyperfollow, spotify, apple, deezer, isrc, upc</code>
+      (acceptés aussi : titre, artiste, releaseDate, genre, mood, story, youtube, tiktok, instagram).
+      Déduplication automatique par ISRC, sinon titre + artiste ; les fiches existantes sont complétées, jamais dupliquées.<br>
+      Exemple JSON : <code>[{"title":"La zizanie","artist":"KaorMoniX","date":"2026-12-28","hyperfollow":"https://distrokid.com/hyperfollow/…","isrc":"…","upc":"…"}]</code><br>
       CSV stats : trackTitle,platform,date,streams,listeners,saves,playlistAdds,followers,shares,completion.</p>
       <label>Type d'import<select id="import-kind">
-        <option value="tracks">Titres CSV</option><option value="stats">Stats CSV</option><option value="json">Restaurer un JSON</option>
+        <option value="catalog">Catalogue DistroKid JSON/CSV (massif)</option><option value="tracks">Titres CSV</option><option value="stats">Stats CSV</option><option value="json">Restaurer un JSON</option>
       </select></label>
       <label>Fichier<input id="import-file" type="file" accept=".csv,.json,text/csv,application/json"></label>
       <div id="import-preview">${pendingImport ? pendingImport.html : ""}</div>
@@ -706,7 +902,24 @@ async function onImportFile(e) {
   const file = e.target.files[0]; if (!file) return;
   const kind = $("#import-kind").value; const text = await file.text();
   try {
-    if (kind === "json") {
+    if (kind === "catalog") {
+      let records;
+      if (/^\s*[\[{]/.test(text)) {
+        const data = JSON.parse(text);
+        records = Array.isArray(data) ? data : (data.tracks || data.catalog || data.releases);
+        if (!Array.isArray(records)) throw new Error("JSON catalogue invalide : tableau de titres attendu.");
+      } else {
+        const parsed = C.parseCSV(text);
+        records = parsed.records;
+        if (!records.length) throw new Error("CSV catalogue vide ou sans lignes de données.");
+      }
+      const preview = C.mergeCatalog(state.tracks, records, () => uid());
+      pendingImport = { kind, records, html: `<p><span class="badge warn">Prévisualisation catalogue</span>
+        ${records.length} ligne(s) lue(s) : ${preview.added} nouveau(x) titre(s), ${preview.updated} fiche(s) complétée(s),
+        ${preview.skipped} doublon(s)/ligne(s) ignoré(s). Catalogue après import : ${preview.total} titre(s).</p>
+        <pre class="copy">${esc(JSON.stringify(records.slice(0, 3), null, 1))}</pre>
+        <button class="btn primary big-btn" data-action="confirm-import">Importer le catalogue ✓</button>` };
+    } else if (kind === "json") {
       const data = JSON.parse(text);
       if (!data || !Array.isArray(data.tracks)) throw new Error("JSON invalide : aucun tableau tracks.");
       pendingImport = { kind, data, html: `<p><span class="badge warn">Prévisualisation</span>
@@ -730,8 +943,17 @@ function confirmImport() {
   if (!pendingImport) return;
   let added = 0, skipped = 0;
   if (pendingImport.kind === "json") {
+    const hadFlag = pendingImport.data && pendingImport.data.catalogMigration === CATALOG_MIGRATION;
     state = Object.assign(seedState(), pendingImport.data);
+    if (!hadFlag) { state.catalogMigration = ""; if (migrateStateCatalog(state)) catalogToastPending = true; }
     state.tasksDone = state.tasksDone || {}; added = state.tracks.length;
+  } else if (pendingImport.kind === "catalog") {
+    const merged = C.mergeCatalog(state.tracks, pendingImport.records, () => uid());
+    state.tracks = merged.tracks.map(t => blankTrack(Object.assign({}, t, { id: t.id })));
+    added = merged.added; skipped = merged.skipped;
+    pendingImport = null; save(); renderBackup();
+    toast(`Catalogue importé : ${merged.added} ajouté(s), ${merged.updated} complété(s), ${merged.skipped} doublon(s) ignoré(s). Total ${merged.total} titres ✓`);
+    return;
   } else if (pendingImport.kind === "tracks") {
     for (const r of pendingImport.records) {
       if (!r.title) { skipped++; continue; }
@@ -750,7 +972,8 @@ function confirmImport() {
     }
   }
   pendingImport = null; save(); renderBackup();
-  toast(`Import terminé : ${added} ajouté(s), ${skipped} doublon(s) ignoré(s).`);
+  if (catalogToastPending) { catalogToastPending = false; toast("Catalogue DistroKid chargé : 239 titres ✓"); }
+  else toast(`Import terminé : ${added} ajouté(s), ${skipped} doublon(s) ignoré(s).`);
 }
 async function supabaseFetch(path, options) {
   const ses = session();
@@ -773,7 +996,10 @@ async function syncPull() {
   const rows = await supabaseFetch("/rest/v1/app_state?select=data,updated_at&owner_id=eq." + ses.user.id);
   if (!rows.length) return toast("Aucune donnée Supabase pour ce compte.");
   if (!confirm("Remplacer les données locales par celles de Supabase (" + rows[0].updated_at + ") ?")) return;
-  state = Object.assign(seedState(), rows[0].data); save(); renderBackup(); toast("Données récupérées ✓");
+  const hadFlag = rows[0].data && rows[0].data.catalogMigration === CATALOG_MIGRATION;
+  state = Object.assign(seedState(), rows[0].data);
+  if (!hadFlag) { state.catalogMigration = ""; migrateStateCatalog(state); }
+  save(); renderBackup(); toast(hadFlag ? "Données récupérées ✓" : "Catalogue DistroKid chargé : 239 titres ✓");
 }
 
 /* ---------- Actions globales ---------- */
@@ -861,6 +1087,32 @@ document.addEventListener("click", async e => {
       else { copyText(pack, "Pack de liens"); btn.textContent = "Copié ✓"; }
     }
     else if (a === "share-pack") { const t = trackById(id); if (t) await sharePack(t); }
+    else if (a === "more-tracks") { trackLimit += 30; renderTracks(); toast(trackLimit + " titres affichés maximum"); }
+    else if (a === "visibility-track") { state.visibilityTrackId = id; save(); showScreen("visibility");
+      toast("Pack préparé pour « " + (trackById(id)?.title || "") + " » ✓"); }
+    else if (a === "regen-pack") { state.contentSeed = (state.contentSeed || 0) + 1; save(); renderVisibility();
+      toast("Nouveau pack de contenu généré ↻"); }
+    else if (a === "copy-pack-part") {
+      const t = trackById(state.visibilityTrackId) || state.tracks[0];
+      const pack = C.contentPack(t, state.contentSeed || 0); const part = btn.dataset.part;
+      const text = part.startsWith("hook-") ? pack.hooks[Number(part.slice(5))].text
+        : part.startsWith("caption-") ? pack.captions[part.slice(8)]
+        : part === "prompt-chatgpt" ? pack.prompts.chatgpt : pack.prompts.loremotion;
+      copyText(text, "Élément du pack"); btn.textContent = "Copié ✓";
+    }
+    else if (a === "delete-experiment") { if (confirm("Supprimer cette expérience ?")) {
+      state.experiments = (state.experiments || []).filter(x => x.id !== id); save(); renderVisibility();
+      toast("Expérience supprimée, leçons recalculées."); } }
+    else if (a === "export-experiments") {
+      const learning = C.learningInsights(state);
+      download("karma-music-boost-experiences.json", JSON.stringify({
+        exportedAt: new Date().toISOString(), experiments: state.experiments || [],
+        lessons: learning.lessons, protocol: learning.protocol,
+        bestPlatform: learning.bestPlatform, bestHook: learning.bestHook,
+        bestArtist: learning.bestArtist, bestDay: learning.bestDay
+      }, null, 2), "application/json");
+      toast("Expériences et leçons exportées ✓");
+    }
     else if (a === "confirm-import") confirmImport();
     else if (a === "reset-all") { if (confirm("Tout effacer et repartir des 2 titres de départ ?")) {
       state = seedState(); save(); showScreen("today"); toast("Données réinitialisées."); } }
@@ -883,6 +1135,10 @@ document.addEventListener("change", e => {
   if (accountKey) { state.artistAccounts = state.artistAccounts || {};
     state.artistAccounts[accountKey] = e.target.checked; save(); renderConnections();
     toast(e.target.checked ? "Compte artiste coché ✓" : "Compte décoché"); }
+  const visibilityKey = e.target.dataset && e.target.dataset.visibilityKey;
+  if (visibilityKey) { state.visibilityDone = state.visibilityDone || {};
+    state.visibilityDone[visibilityKey] = e.target.checked; save(); renderVisibility();
+    toast(e.target.checked ? "Fait ✓ progression mise à jour" : "Décoché"); }
   const planKey = e.target.dataset && e.target.dataset.planKey;
   if (planKey) { state.tasksDone[planKey] = e.target.checked; save(); renderPilotage();
     toast(e.target.checked ? "Étape du plan faite ✓" : "Étape décochée"); }
@@ -904,6 +1160,12 @@ document.addEventListener("submit", async e => {
       Object.assign(state.curators.find(c => c.id === id), data); editingCurator = null; save(); renderPlaylists(); toast("Entrée enregistrée ✓");
     } else if (kind === "stat") {
       Object.assign(state.stats.find(s => s.id === id), data); editingStat = null; statsTrackId = data.trackId; save(); renderStats(); toast("Relevé enregistré ✓");
+    } else if (kind === "experiment") {
+      const t = trackById(data.trackId);
+      state.experiments = state.experiments || [];
+      state.experiments.push(Object.assign({ id: uid(), title: t ? t.title : "", artist: t ? t.artist : "" }, data));
+      save(); renderVisibility();
+      toast("Expérience enregistrée : l'application apprend de tes résultats ✓");
     } else if (kind === "login") {
       const res = await supabaseFetch("/auth/v1/token?grant_type=password", { method: "POST",
         body: JSON.stringify({ email: data.email, password: data.password }) });
@@ -917,4 +1179,5 @@ function updateSyncState() {
     : session() ? "Supabase connecté" : "Supabase configuré — non connecté";
 }
 save(); updateSyncState(); showScreen("today");
+if (catalogToastPending) { catalogToastPending = false; toast("Catalogue DistroKid chargé : 239 titres ✓"); }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

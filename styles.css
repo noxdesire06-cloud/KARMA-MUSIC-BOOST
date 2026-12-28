@@ -125,3 +125,9 @@ pre.copy{white-space:pre-wrap;word-break:break-word;background:rgba(0,0,0,.3);bo
 .paste-result{background:rgba(0,0,0,.28);border:1px solid rgba(74,222,128,.4);
   border-radius:14px;padding:12px 14px;margin-top:12px;line-height:1.45}
 .paste-result p{margin:6px 0}
+/* V4 Moteur de visibilité */
+.stat-card{margin:0}
+.stat-card .score{margin:8px 0 2px}
+#screen-visibility .check .btn{flex:0 0 auto}
+#screen-visibility select,#screen-tracks select{max-width:100%}
+@media (max-width:420px){.stat-card .score{font-size:32px}}

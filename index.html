@@ -14,9 +14,10 @@
 <body>
 <header class="topbar">
   <div class="brand"><span class="logo" aria-hidden="true">K</span>
-    <div><strong>KARMA Music Boost <span class="version-badge">V3</span></strong><small id="sync-state">Mode local</small></div>
+    <div><strong>KARMA Music Boost <span class="version-badge">V4</span></strong><small id="sync-state">Mode local</small></div>
   </div>
   <div class="row" style="flex-wrap:nowrap">
+    <button class="icon-btn" id="open-visibility" aria-label="Moteur de visibilité">🚀</button>
     <button class="icon-btn" id="open-connections" aria-label="Connexions DistroKid et plateformes">🔗</button>
     <button class="icon-btn" id="open-backup" aria-label="Import et sauvegarde">⇅</button>
   </div>
@@ -29,6 +30,7 @@
   <section class="screen" id="screen-playlists" aria-label="Playlists" hidden></section>
   <section class="screen" id="screen-stats" aria-label="Statistiques" hidden></section>
   <section class="screen" id="screen-pilotage" aria-label="Pilotage" hidden></section>
+  <section class="screen" id="screen-visibility" aria-label="Moteur de visibilité" hidden></section>
   <section class="screen" id="screen-connections" aria-label="Connexions DistroKid et plateformes" hidden></section>
   <section class="screen" id="screen-backup" aria-label="Import et sauvegarde" hidden></section>
 </main>
@@ -44,6 +46,7 @@
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 <script src="config.js"></script>
+<script src="catalogue.js"></script>
 <script src="core.js"></script>
 <script src="app.js"></script>
 </body>

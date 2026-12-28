@@ -231,7 +231,7 @@
           title: "Pitch à faire maintenant — « " + (t.title || "Sans titre") + " »",
           detail: "Le jour de pitch J-21 (" + pitchDay + ") est atteint, sortie le " + t.releaseDate + ". Date limite Spotify : " + limitDay + "." });
       }
-      if (!t.releaseDate && t.status !== "Sorti (catalogue)") out.push({ severity: "moyenne", screen: "tracks",
+      if (!t.releaseDate && t.status !== "Sorti (catalogue)" && t.status !== "En cours de traitement") out.push({ severity: "moyenne", screen: "tracks",
         title: "Pas de date de sortie — « " + (t.title || "Sans titre") + " »",
         detail: "Sans date, pas de calendrier J-28 → J+28 ni d'échéance de pitch." });
       const tested = testedClips(state, t.id).length;
@@ -487,11 +487,318 @@
     const head = "🎵 « " + ((track && track.title) || "Titre") + " » — " + ((track && track.artist) || "Eric James");
     return [head, "Écouter partout :", ...present.map(l => "• " + l.label + " : " + l.url)].join("\n");
   }
+  /* ---------- V4 : moteur de visibilité autonome ----------
+     Catalogue massif, potentiel, contenu, calendrier, apprentissage et file
+     DistroKid. Tout est calculé depuis les données saisies/importées : aucun
+     chiffre inventé, aucune publication automatique. */
+  const normKey = s => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const pickField = (r, names) => {
+    for (const n of names) if (r && r[n] != null && String(r[n]).trim() !== "") return String(r[n]).trim();
+    return "";
+  };
+  function normalizeCatalogRecord(record) {
+    const r = record || {};
+    const dateRaw = pickField(r, ["releaseDate", "date", "release_date", "dateSortie", "sortie"]);
+    const date = /^\d{4}-\d{2}-\d{2}/.test(dateRaw) ? dateRaw.slice(0, 10) : "";
+    return {
+      title: pickField(r, ["title", "titre", "name", "nom"]),
+      artist: pickField(r, ["artist", "artiste", "artistName"]) || "Eric James",
+      catalogRank: num(r.catalogRank || r.rank || r.rang) || "",
+      status: pickField(r, ["status", "statut"]) || "Sorti (catalogue)",
+      releaseDate: date,
+      genre: pickField(r, ["genre"]), mood: pickField(r, ["mood", "ambiance"]),
+      story: pickField(r, ["story", "histoire"]), comparables: pickField(r, ["comparables", "artistesComparables"]),
+      isrc: pickField(r, ["isrc", "ISRC"]).toUpperCase().replace(/[^A-Z0-9]/g, ""),
+      upc: pickField(r, ["upc", "UPC"]).replace(/[^0-9]/g, ""),
+      chorusStart: pickField(r, ["chorusStart", "refrain", "chorus"]),
+      hyperfollow: pickField(r, ["hyperfollow", "hyperFollow", "lienHyperfollow"]),
+      spotify: pickField(r, ["spotify", "lienSpotify"]), deezer: pickField(r, ["deezer", "lienDeezer"]),
+      apple: pickField(r, ["apple", "appleMusic", "lienApple"]), youtube: pickField(r, ["youtube", "lienYoutube"]),
+      tiktok: pickField(r, ["tiktok", "lienTiktok"]), instagram: pickField(r, ["instagram", "lienInstagram"])
+    };
+  }
+  function catalogIdentity(track) {
+    const isrc = String((track || {}).isrc || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+    return isrc ? "isrc:" + isrc : "ta:" + normKey(track && track.title) + "|" + normKey(track && track.artist);
+  }
+  /* Fusionne un catalogue importé sans dupliquer : ISRC d'abord, sinon titre+artiste.
+     Les champs non vides importés complètent/actualisent la fiche existante. */
+  function mergeCatalog(existing, records, idFactory, options) {
+    const fillOnly = !!(options && options.fillOnly);
+    const tracks = (existing || []).map(t => Object.assign({}, t));
+    const byIdentity = new Map(tracks.map(t => [catalogIdentity(t), t]));
+    const seenImport = new Set();
+    let added = 0, updated = 0, skipped = 0;
+    (records || []).forEach((raw, index) => {
+      const rec = normalizeCatalogRecord(raw);
+      if (!rec.title) { skipped++; return; }
+      const identity = catalogIdentity(rec);
+      if (seenImport.has(identity)) { skipped++; return; }
+      seenImport.add(identity);
+      const found = byIdentity.get(identity);
+      if (found) {
+        let changed = false;
+        for (const [k, v] of Object.entries(rec)) {
+          if (!v || found[k] === v) continue;
+          /* fillOnly : on complète les champs vides sans écraser les données
+             saisies par l'utilisateur ; le rang catalogue, lui, se met à jour. */
+          if (fillOnly && k !== "catalogRank" && String(found[k] ?? "").trim() !== "") continue;
+          found[k] = v; changed = true;
+        }
+        if (changed) updated++; else skipped++;
+      } else {
+        const track = Object.assign({}, rec, {
+          id: idFactory ? idFactory(rec, index) : "catalog-" + identity.replace(/[^a-z0-9]+/gi, "-"),
+          scoreManual: { hook: "", intention: "", conversion: "", fit: "", exploit: "" }
+        });
+        tracks.push(track); byIdentity.set(identity, track); added++;
+      }
+    });
+    return { tracks, added, updated, skipped, total: tracks.length };
+  }
+  /* Migration unique du catalogue DistroKid réel : corrige les deux anciens
+     titres de départ (artiste provisoire) pour les fusionner sans doublon,
+     puis complète sans écraser les données déjà saisies. */
+  const SEED_ALIASES = [
+    { title: "j ai longtemps cru", from: "s1 p rx", to: "SEMPER REX" },
+    { title: "enjoy your life", from: "eric james", to: "KarManoX" }
+  ];
+  function migrateCatalog(existing, records, idFactory) {
+    const prepared = (existing || []).map(t => {
+      const copy = Object.assign({}, t);
+      const alias = SEED_ALIASES.find(a =>
+        normKey(copy.title) === a.title && normKey(copy.artist) === a.from);
+      if (alias) copy.artist = alias.to;
+      return copy;
+    });
+    return mergeCatalog(prepared, records, idFactory, { fillOnly: true });
+  }
+  function visibilityScore(track, state, today) {
+    const t = track || {}, s = state || {};
+    let freshness = 5, freshnessLabel = "Date inconnue";
+    if (t.releaseDate) {
+      const age = daysBetween(t.releaseDate, today);
+      if (age < 0) { freshness = age >= -28 ? 25 : 18; freshnessLabel = "Sortie à venir"; }
+      else if (age <= 7) { freshness = 25; freshnessLabel = "Sortie très récente"; }
+      else if (age <= 30) { freshness = 22; freshnessLabel = "Sortie récente"; }
+      else if (age <= 90) { freshness = 16; freshnessLabel = "Encore frais"; }
+      else if (age <= 365) { freshness = 10; freshnessLabel = "Catalogue de l'année"; }
+      else { freshness = 5; freshnessLabel = "Ancien catalogue à réactiver"; }
+    } else if (num(t.catalogRank) > 0) {
+      /* Pas de date inventée : le rang DistroKid (1 = plus récent) donne la récence. */
+      const rank = num(t.catalogRank);
+      freshness = rank <= 10 ? 20 : rank <= 30 ? 16 : rank <= 90 ? 12 : rank <= 180 ? 8 : 5;
+      freshnessLabel = "Récence catalogue DistroKid (rang " + rank + ")";
+    }
+    const links = Math.round(completeness(t, ALL_LINK_FIELDS.map(f => f[0])) / 100 * 20);
+    const clips = (s.contents || []).filter(c => c.trackId === t.id);
+    const tested = clips.filter(c => num(c.views) > 0);
+    const clipViews = clips.reduce((sum, c) => sum + num(c.views), 0);
+    const clipPoints = Math.round(clamp(Math.min(3, tested.length) / 3 * 8 +
+      (clipViews > 0 ? clamp(Math.log10(clipViews + 1) / 5, 0, 1) * 12 : 0), 0, 20));
+    const last = latestStat(s, t.id);
+    const streams = last ? num(last.streams) : 0;
+    const saveRate = last && num(last.listeners) > 0 ? num(last.saves) / num(last.listeners) : 0;
+    const statsPoints = Math.round(clamp((streams > 0 ? clamp(Math.log10(streams + 1) / 5, 0, 1) * 14 : 0) +
+      clamp(saveRate * 40, 0, 6), 0, 20));
+    const pitchPoints = pitchDone(s, t) ? 8 : 0;
+    const playlistPoints = last && num(last.playlistAdds) > 0 ? 7 : 0;
+    const parts = [
+      { key: "fraicheur", label: "Fraîcheur", points: freshness, max: 25, detail: freshnessLabel },
+      { key: "liens", label: "Liens complets", points: links, max: 20,
+        detail: linkStatus(t).filter(l => l.present).length + "/" + ALL_LINK_FIELDS.length + " liens présents" },
+      { key: "clips", label: "Clips et vues", points: clipPoints, max: 20,
+        detail: tested.length + " clip(s) testé(s), " + clipViews + " vues suivies" },
+      { key: "stats", label: "Stats streaming", points: statsPoints, max: 20,
+        detail: last ? streams + " écoutes au dernier relevé" : "Aucun relevé saisi" },
+      { key: "pitchPlaylist", label: "Pitch + playlist", points: pitchPoints + playlistPoints, max: 15,
+        detail: (pitchPoints ? "Pitch/statut prêt" : "Pitch non confirmé") + " · " +
+          (playlistPoints ? "ajouts playlist relevés" : "aucun ajout playlist relevé") }
+    ];
+    const total = parts.reduce((sum, p) => sum + p.points, 0);
+    return { total, parts, clipViews, testedClips: tested.length,
+      verdict: total >= 75 ? "À pousser maintenant" : total >= 55 ? "Fort potentiel"
+        : total >= 35 ? "À tester" : "À brancher avant de pousser" };
+  }
+  function rankedCatalog(state, today) {
+    return activeTracks(state || {}).map(track => ({ track, visibility: visibilityScore(track, state, today) }))
+      .sort((a, b) => b.visibility.total - a.visibility.total ||
+        String(b.track.releaseDate || "").localeCompare(String(a.track.releaseDate || "")) ||
+        (num(a.track.catalogRank) || 9999) - (num(b.track.catalogRank) || 9999) ||
+        String(a.track.title || "").localeCompare(String(b.track.title || "")));
+  }
+  function catalogQuery(state, options, today) {
+    const o = options || {}, q = normKey(o.query || "");
+    let rows = rankedCatalog(state, today).filter(({ track }) =>
+      (!o.artist || o.artist === "Tous" || track.artist === o.artist) &&
+      (!o.status || o.status === "Tous" || track.status === o.status) &&
+      (!q || normKey([track.title, track.artist, track.genre, track.isrc, track.upc].join(" ")).includes(q)));
+    if (o.sort === "date") rows.sort((a, b) =>
+      String(b.track.releaseDate || "").localeCompare(String(a.track.releaseDate || "")) ||
+      (num(a.track.catalogRank) || 9999) - (num(b.track.catalogRank) || 9999));
+    else if (o.sort === "title") rows.sort((a, b) => String(a.track.title || "").localeCompare(String(b.track.title || "")));
+    const offset = Math.max(0, num(o.offset)), limit = Math.max(1, num(o.limit) || 30);
+    return { total: rows.length, items: rows.slice(offset, offset + limit),
+      artists: [...new Set((state.tracks || []).map(t => t.artist).filter(Boolean))].sort() };
+  }
+  const hashtag = s => "#" + normKey(s).replace(/\s+/g, "");
+  function contentPack(track, seed) {
+    const t = track || {}, hooks = hookLab(t, seed || 0).slice(0, 3);
+    const link = t.hyperfollow || t.spotify || "[ajoute le lien HyperFollow dans Connexions]";
+    const tags = [...new Set([hashtag(t.artist || "Eric James"), hashtag(t.genre || "musique"),
+      hashtag(t.mood || "bonne humeur"), "#nouveautemusicale", "#musiquefrancaise", "#refrain"])]
+      .filter(x => x.length > 1).join(" ");
+    const prompts = creativePrompts(t);
+    return {
+      hooks,
+      captions: {
+        tiktok: hooks[0].text + "\n« " + (t.title || "") + " » — " + (t.artist || "") +
+          "\nÉcoute complète : " + link + "\n" + tags + " #tiktokmusique",
+        instagram: hooks[1].text + "\n« " + (t.title || "") + " » — " + (t.artist || "") +
+          "\nLien d'écoute en bio : " + link + "\n" + tags + " #reelsmusique",
+        youtube: hooks[2].text + "\n" + (t.artist || "") + " — « " + (t.title || "") +
+          " »\nÉcouter partout : " + link + "\n" + tags + " #shorts"
+      },
+      prompts,
+      link,
+      validation: "Pack prêt à valider : rien n'est publié automatiquement. Copie, ouvre l'application cible, puis publie seulement si le rendu te convient."
+    };
+  }
+  const SOCIAL_PLATFORMS = ["TikTok", "Instagram Reels", "YouTube Shorts"];
+  const CONTENT_ANGLES = ["Question", "Erreur", "Résultat d'abord", "Nombre précis", "Désaccord", "Histoire"];
+  function experimentViews(exp) { return num(exp && (exp.views7 || exp.views1)); }
+  function groupAverage(experiments, keyFn) {
+    const groups = {};
+    for (const exp of experiments || []) {
+      const views = experimentViews(exp), key = keyFn(exp);
+      if (!key || views <= 0) continue;
+      groups[key] = groups[key] || { key, count: 0, views: 0 };
+      groups[key].count++; groups[key].views += views;
+    }
+    return Object.values(groups).map(g => Object.assign({}, g, { average: Math.round(g.views / g.count) }))
+      .sort((a, b) => b.average - a.average || b.count - a.count);
+  }
+  function learningInsights(state) {
+    const experiments = (state && state.experiments) || [];
+    const measured = experiments.filter(e => experimentViews(e) > 0);
+    const byPlatform = groupAverage(measured, e => e.platform);
+    const byHook = groupAverage(measured, e => e.hookType);
+    const byArtist = groupAverage(measured, e => {
+      const t = (state.tracks || []).find(x => x.id === e.trackId); return e.artist || (t && t.artist);
+    });
+    const byDay = groupAverage(measured, e => e.date ? ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"][new Date(e.date + "T12:00:00Z").getUTCDay()] : "");
+    const lessons = [];
+    const addLesson = (label, best) => {
+      if (!best) return;
+      lessons.push("J'ai appris que " + label + " « " + best.key + " » donne en moyenne " +
+        best.average + " vues sur " + best.count + " expérience(s)" +
+        (best.count < 3 ? " (signal encore faible, à confirmer)." : "."));
+    };
+    addLesson("la plateforme", byPlatform[0]); addLesson("l'accroche", byHook[0]);
+    addLesson("l'artiste", byArtist[0]); addLesson("le jour", byDay[0]);
+    return {
+      measured: measured.length, byPlatform, byHook, byArtist, byDay, lessons,
+      bestPlatform: byPlatform[0] || null, bestHook: byHook[0] || null,
+      bestArtist: byArtist[0] || null, bestDay: byDay[0] || null,
+      protocol: measured.length >= 6 ? "" :
+        "Protocole 80/20 : 80 % des publications reprennent ce qui semble marcher, 20 % testent un nouvel angle. Saisis les vues à J+1 puis J+7 pour au moins 6 expériences avant de conclure."
+    };
+  }
+  function publicationCalendar(state, startDate, days) {
+    const ranked = rankedCatalog(state, startDate);
+    if (!ranked.length || !startDate) return [];
+    const learning = learningInsights(state);
+    const pool = ranked.slice(0, Math.min(14, ranked.length));
+    const out = []; let previousAngle = "";
+    for (let i = 0; i < (days || 7); i++) {
+      const date = addDays(startDate, i);
+      /* Rotation : le classement tourne, les récents/forts reviennent plus souvent,
+         sans imposer le même titre tous les jours. */
+      const weightedIndex = Math.floor((i * 0.72) % pool.length);
+      const chosen = pool[weightedIndex];
+      let platform = SOCIAL_PLATFORMS[i % SOCIAL_PLATFORMS.length];
+      if (learning.bestPlatform && learning.bestPlatform.count >= 3 && i % 5 !== 4)
+        platform = learning.bestPlatform.key;
+      let angle = CONTENT_ANGLES[(i + weightedIndex) % CONTENT_ANGLES.length];
+      if (learning.bestHook && learning.bestHook.count >= 3 && i % 5 !== 4) angle = learning.bestHook.key;
+      if (angle === previousAngle) angle = CONTENT_ANGLES[(CONTENT_ANGLES.indexOf(angle) + 1) % CONTENT_ANGLES.length];
+      previousAngle = angle;
+      out.push({
+        date, trackId: chosen.track.id, title: chosen.track.title || "Sans titre",
+        artist: chosen.track.artist || "", platform, angle,
+        score: chosen.visibility.total,
+        reason: chosen.visibility.verdict + " · potentiel " + chosen.visibility.total + "/100" +
+          (learning.measured >= 6 ? " · ajusté par tes expériences" : " · rotation de test 80/20"),
+        key: date + "|" + chosen.track.id + "|" + platform + "|" + angle
+      });
+    }
+    return out;
+  }
+  function distrokidQueue(state, today) {
+    const ranked = rankedCatalog(state, today), queue = [];
+    for (const { track } of ranked) {
+      if (!String(track.hyperfollow || "").trim()) queue.push({
+        key: "hyperfollow|" + track.id, kind: "HyperFollow", trackId: track.id,
+        title: "Créer ou récupérer le HyperFollow de « " + (track.title || "") + " »",
+        detail: "Ouvre HyperFollow sur DistroKid, copie le lien, puis colle-le dans Connexions.",
+        url: "https://distrokid.com/hyperfollow/", cta: "Ouvrir HyperFollow" });
+      if (queue.length >= 20) break;
+    }
+    for (const { track, visibility } of ranked.slice(0, 5)) {
+      if (String(track.hyperfollow || "").trim()) queue.push({
+        key: "spotlight|" + track.id, kind: "Playlist Spotlight", trackId: track.id,
+        title: "Playlist Spotlight pour « " + (track.title || "") + " »",
+        detail: "Titre à fort potentiel (" + visibility.total + "/100). Ouvre les outils promo DistroKid et lance Spotlight si l'option est proposée.",
+        url: "https://distrokid.com/goodies/", cta: "Ouvrir les outils promo" });
+      queue.push({
+        key: "wheel|" + track.id, kind: "Wheel of Playlist", trackId: track.id,
+        title: "Wheel of Playlist pour « " + (track.title || "") + " »",
+        detail: "Rotation promo DistroKid à tenter depuis les outils Goodies, sans placement payé garanti.",
+        url: "https://distrokid.com/goodies/", cta: "Ouvrir Wheel of Playlist" });
+    }
+    for (const { track } of ranked) {
+      if (track.releaseDate && track.releaseDate >= today && !pitchDone(state, track)) queue.push({
+        key: "pitch|" + track.id, kind: "Pitch Spotify", trackId: track.id,
+        title: "Pitcher « " + (track.title || "") + " » avant le " + addDays(track.releaseDate, -7),
+        detail: "Sortie le " + track.releaseDate + ". Pitch dans Spotify for Artists au moins 7 jours avant.",
+        url: "https://artists.spotify.com/", cta: "Ouvrir Spotify for Artists" });
+    }
+    const seen = new Set();
+    return queue.filter(item => !seen.has(item.key) && seen.add(item.key)).slice(0, 30);
+  }
+  function visibilityDashboard(state, today) {
+    const tracks = state.tracks || [], contents = state.contents || [], experiments = state.experiments || [];
+    const contentViews = contents.reduce((s, c) => s + num(c.views), 0);
+    const experimentViewsTotal = experiments.reduce((s, e) => s + experimentViews(e), 0);
+    const linkTotal = tracks.length * ALL_LINK_FIELDS.length;
+    const linkPresent = tracks.reduce((s, t) => s + linkStatus(t).filter(l => l.present).length, 0);
+    const calendar = publicationCalendar(state, today, 7);
+    const done = state.visibilityDone || {};
+    const week = Array.from({ length: 7 }, (_, i) => {
+      const date = addDays(today, i - 6);
+      const views = contents.filter(c => c.date === date).reduce((s, c) => s + num(c.views), 0) +
+        experiments.filter(e => e.date === date).reduce((s, e) => s + experimentViews(e), 0);
+      return { date, views };
+    });
+    return {
+      tracks: tracks.length, artists: [...new Set(tracks.map(t => t.artist).filter(Boolean))].length,
+      totalViews: contentViews + experimentViewsTotal, contentViews, experimentViews: experimentViewsTotal,
+      publishedClips: contents.filter(c => c.status === "Publié" || num(c.views) > 0).length,
+      linkRate: linkTotal ? Math.round(linkPresent / linkTotal * 100) : 0,
+      linkPresent, linkTotal,
+      calendarDone: calendar.filter(item => done[item.key]).length, calendarTotal: calendar.length,
+      week, top: rankedCatalog(state, today).slice(0, 10)
+    };
+  }
   const api = { CALENDAR, LINK_FIELDS, ALL_LINK_FIELDS, num, clamp, addDays, daysBetween, calendarFor, median, extractScore,
     trackScore, parseCSV, toCSV, buildICS, spotifyPitch, distributorBrief, curatorMessage, socialCaptions,
     creativePrompts, healthScore, diagnostics, nextBestAction, recommendations, winningClip, hookLab, plan28,
     priorityTrack, latestStat, testedClips,
-    normalizeUrl, detectPlatform, extractLinks, classifyLinks, applyLinks, linkStatus, searchLinks, linkPack };
+    normalizeUrl, detectPlatform, extractLinks, classifyLinks, applyLinks, linkStatus, searchLinks, linkPack,
+    normalizeCatalogRecord, catalogIdentity, mergeCatalog, migrateCatalog, visibilityScore, rankedCatalog, catalogQuery,
+    contentPack, learningInsights, publicationCalendar, distrokidQueue, visibilityDashboard,
+    SOCIAL_PLATFORMS, CONTENT_ANGLES };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.KMBCore = api;
 })(typeof window !== "undefined" ? window : globalThis);

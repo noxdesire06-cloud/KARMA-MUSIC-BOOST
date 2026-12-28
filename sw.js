@@ -1,5 +1,5 @@
-const CACHE = "karma-music-boost-v3";
-const ASSETS = ["./", "index.html", "styles.css", "core.js", "app.js", "config.js",
+const CACHE = "karma-music-boost-v4-catalogue";
+const ASSETS = ["./", "index.html", "styles.css", "catalogue.js", "core.js", "app.js", "config.js",
   "manifest.webmanifest", "icon.svg", "icons/icon-192.png", "icons/icon-512.png"];
 self.addEventListener("install", e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
