@@ -1,4 +1,4 @@
-const CACHE = "karma-music-boost-v2";
+const CACHE = "karma-music-boost-v3";
 const ASSETS = ["./", "index.html", "styles.css", "core.js", "app.js", "config.js",
   "manifest.webmanifest", "icon.svg", "icons/icon-192.png", "icons/icon-512.png"];
 self.addEventListener("install", e => {

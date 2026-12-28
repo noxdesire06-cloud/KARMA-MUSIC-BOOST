@@ -52,23 +52,28 @@ class TestFiles(unittest.TestCase):
 
     def test_six_screens_and_backup(self):
         html = read("index.html")
-        for screen in ["today", "tracks", "content", "playlists", "stats", "pilotage", "backup"]:
+        for screen in ["today", "tracks", "content", "playlists", "stats", "pilotage", "connections", "backup"]:
             self.assertIn(f'id="screen-{screen}"', html)
         self.assertEqual(html.count("data-screen="), 6)
 
-    def test_v2_marker_and_cache_bump(self):
-        self.assertIn("V2", read("index.html"))
+    def test_v3_marker_and_cache_bump(self):
+        self.assertIn("V3", read("index.html"))
         self.assertIn("version-badge", read("index.html"))
         self.assertIn("Pilotage", read("index.html"))
-        self.assertIn('CACHE = "karma-music-boost-v2"', read("sw.js"))
+        self.assertIn("Connexions", read("index.html"))
+        self.assertIn('CACHE = "karma-music-boost-v3"', read("sw.js"))
         app = read("app.js")
         for token in ["renderPilotage", "healthScore", "nextBestAction", "recommendations",
-                      "hookLab", "plan28", "regen-hooks", "copy-hook", "start-plan"]:
+                      "hookLab", "plan28", "regen-hooks", "copy-hook", "start-plan",
+                      "renderConnections", "paste-links", "copy-pack", "share-pack",
+                      "artistAccounts", "data-account-key", "linkStatus", "searchLinks"]:
             self.assertIn(token, app)
 
     def test_official_platform_links(self):
         app = read("app.js")
-        for url in ["https://distrokid.com/", "https://artists.spotify.com/",
+        for url in ["https://distrokid.com/", "https://distrokid.com/mymusic/",
+                    "https://distrokid.com/hyperfollow/", "https://distrokid.com/new/",
+                    "https://distrokid.com/goodies/", "https://artists.spotify.com/",
                     "https://creators.deezer.com/", "https://artists.apple.com/",
                     "https://studio.youtube.com/", "https://www.tiktok.com/",
                     "https://www.instagram.com/", "https://chatgpt.com/",
@@ -293,6 +298,94 @@ class TestCoreLogic(unittest.TestCase):
         self.assertIn("Vérifier les liens", r["firstLabel2"])
         self.assertTrue(r["keysUnique"])
         self.assertEqual(r["empty"], 0)
+
+
+    def test_v3_detect_platform_by_domain(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const cases = [
+            'https://distrokid.com/hyperfollow/ericjames/enjoy-your-life',
+            'https://open.spotify.com/track/abc123?si=xyz',
+            'https://www.deezer.com/fr/track/12345',
+            'https://music.apple.com/fr/album/enjoy/123?i=456',
+            'https://www.youtube.com/watch?v=abc',
+            'https://youtu.be/abc',
+            'https://www.tiktok.com/@karma/video/123',
+            'https://vm.tiktok.com/ZMabc/',
+            'https://www.instagram.com/reel/abc/',
+            'https://distrokid.com/mymusic/',
+            'https://example.com/quelque-chose',
+            'open.spotify.com/track/sans-schema',
+            'pas un lien'];
+          console.log(JSON.stringify(cases.map(u => { const d = C.detectPlatform(u);
+            return {field: d.field, label: d.label, known: d.known}; })));
+        """)
+        self.assertEqual([c["field"] for c in r],
+                         ["hyperfollow", "spotify", "deezer", "apple", "youtube", "youtube",
+                          "tiktok", "tiktok", "instagram", None, None, "spotify", None])
+        self.assertEqual(r[0]["label"], "HyperFollow")
+        self.assertTrue(r[9]["known"])       # page DistroKid reconnue, non rangeable
+        self.assertFalse(r[10]["known"])     # domaine inconnu
+        self.assertFalse(r[12]["known"])     # texte illisible
+
+    def test_v3_multi_links_apply_and_status(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const track = {id:'t1', title:'ENJOY YOUR LIFE', artist:'Eric James',
+            spotify:'https://open.spotify.com/track/ancien'};
+          const pasted = [
+            'Voici mes liens :',
+            'https://distrokid.com/hyperfollow/ericjames/enjoy-your-life',
+            'https://open.spotify.com/track/nouveau',
+            'https://www.deezer.com/track/999',
+            'https://example.com/inconnu',
+            'https://distrokid.com/mymusic/'
+          ].join(String.fromCharCode(10));
+          const out = C.applyLinks(track, pasted);
+          console.log(JSON.stringify({
+            results: out.results.map(x => x.field),
+            replaced: out.results.find(x => x.field === 'spotify').replaced,
+            unknown: out.unknown.map(x => x.label),
+            originalUntouched: track.spotify.endsWith('ancien') && !track.hyperfollow,
+            status: C.linkStatus(out.track).map(l => [l.field, l.present]),
+            empty: C.applyLinks(track, 'rien ici').results.length}));
+        """)
+        self.assertEqual(r["results"], ["hyperfollow", "spotify", "deezer"])
+        self.assertTrue(r["replaced"])
+        self.assertEqual(len(r["unknown"]), 2)
+        self.assertTrue(r["originalUntouched"])
+        self.assertEqual(dict(r["status"]),
+                         {"hyperfollow": True, "spotify": True, "deezer": True, "apple": False,
+                          "youtube": False, "tiktok": False, "instagram": False})
+        self.assertEqual(r["empty"], 0)
+
+    def test_v3_search_links_encoded_and_pack(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const track = {title:"J'ai longtemps cru", artist:'S1 PÆRX',
+            hyperfollow:'https://distrokid.com/hyperfollow/s1/jai-longtemps-cru',
+            spotify:'https://open.spotify.com/track/abc'};
+          const links = C.searchLinks(track);
+          const pack = C.linkPack(track);
+          console.log(JSON.stringify({fields: links.map(l => l.field),
+            urls: links.map(l => l.url), pack,
+            emptyPack: C.linkPack({title:'X', artist:'Y'})}));
+        """)
+        self.assertEqual(r["fields"], ["spotify", "deezer", "apple", "youtube", "tiktok"])
+        for url in r["urls"]:
+            self.assertNotIn(" ", url)
+            self.assertIn("P%C3%86RX", url)  # artiste encodé UTF-8
+        self.assertTrue(r["urls"][0].startswith("https://open.spotify.com/search/"))
+        self.assertTrue(r["urls"][1].startswith("https://www.deezer.com/search/"))
+        self.assertTrue(r["urls"][2].startswith("https://music.apple.com/fr/search?term="))
+        self.assertTrue(r["urls"][3].startswith("https://www.youtube.com/results?search_query="))
+        self.assertIn("+", r["urls"][3])
+        self.assertTrue(r["urls"][4].startswith("https://www.tiktok.com/search?q="))
+        self.assertIn("J'ai longtemps cru", r["pack"])
+        self.assertIn("HyperFollow : https://distrokid.com/hyperfollow/", r["pack"])
+        self.assertIn("Spotify : https://open.spotify.com/track/abc", r["pack"])
+        self.assertNotIn("Deezer", r["pack"])  # aucun lien inventé
+        self.assertEqual(r["emptyPack"], "")
 
 
 if __name__ == "__main__":

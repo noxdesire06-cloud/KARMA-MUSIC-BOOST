@@ -219,9 +219,9 @@
     const out = [];
     for (const t of activeTracks(state)) {
       const missing = LINK_FIELDS.filter(([f]) => !String(t[f] ?? "").trim()).map(([, l]) => l);
-      if (missing.length) out.push({ severity: missing.includes("HyperFollow") ? "haute" : "moyenne", screen: "tracks",
+      if (missing.length) out.push({ severity: missing.includes("HyperFollow") ? "haute" : "moyenne", screen: "connections",
         title: "Liens absents — « " + (t.title || "Sans titre") + " »",
-        detail: "Il manque : " + missing.join(", ") + ". Sans lien, aucun clip ne peut convertir en écoutes." });
+        detail: "Il manque : " + missing.join(", ") + ". Ouvre Connexions, copie les liens depuis DistroKid et colle-les : ils se rangent tout seuls." });
       if (t.releaseDate && !pitchDone(state, t)) {
         const pitchDay = addDays(t.releaseDate, -21), limitDay = addDays(t.releaseDate, -7);
         if (limitDay < today && t.releaseDate >= today) out.push({ severity: "haute", screen: "tracks",
@@ -292,7 +292,7 @@
     const missingData = [];
     if (!anyTested) missingData.push("Saisis les résultats d'au moins 1 clip publié (vues, partages, saves, clics) dans Contenu : sans ça, impossible de savoir quel extrait gagne.");
     if (!anyStats) missingData.push("Ajoute 1 relevé de stats (écoutes, auditeurs, saves, ajouts playlist) dans Stats : sans ça, l'intention des auditeurs est inconnue.");
-    if (top && !String(top.track.hyperfollow || "").trim()) missingData.push("Colle le lien HyperFollow de « " + (top.track.title || "") + " » dans Titres pour mesurer la conversion des clips.");
+    if (top && !String(top.track.hyperfollow || "").trim()) missingData.push("Colle le lien HyperFollow de « " + (top.track.title || "") + " » dans Connexions pour mesurer la conversion des clips.");
     const reasons = [];
     if (top) {
       const p = top.score.parts;
@@ -382,7 +382,7 @@
       c.status && c.status !== "À contacter").length;
     const steps = [
       [0, missingLinks.length ? "Compléter les liens du titre" : "Vérifier les liens du titre",
-        missingLinks.length ? "Il manque : " + missingLinks.join(", ") + ". Colle-les dans Titres depuis DistroKid / HyperFollow."
+        missingLinks.length ? "Il manque : " + missingLinks.join(", ") + ". Ouvre Connexions, copie-les depuis DistroKid / HyperFollow et colle-les : ils se rangent tout seuls."
           : "Ouvre chaque lien (HyperFollow, Spotify, Deezer, Apple, YouTube) pour vérifier qu'il marche."],
       [1, tested ? "Publier une variante de l'extrait qui marche" : "Publier l'extrait test n°1 (refrain immédiat)",
         "Utilise le Hook Lab, filme ou anime 7 à 15 secondes sur le refrain, lien HyperFollow en bio."],
@@ -405,10 +405,93 @@
       key: track.id + "|plan28|" + startDate + "|" + offset, trackId: track.id, trackTitle: track.title
     }));
   }
-  const api = { CALENDAR, LINK_FIELDS, num, clamp, addDays, daysBetween, calendarFor, median, extractScore,
+  /* ---------- V3 : Connexion DistroKid (liens officiels, aucun mot de passe) ----------
+     DistroKid n'a pas d'API publique : on relie par liens directs, détection
+     automatique des liens collés et génération de recherches officielles. */
+  const ALL_LINK_FIELDS = [["hyperfollow", "HyperFollow"], ["spotify", "Spotify"], ["deezer", "Deezer"],
+    ["apple", "Apple Music"], ["youtube", "YouTube"], ["tiktok", "TikTok"], ["instagram", "Instagram"]];
+  const DOMAIN_FIELDS = [
+    [/(^|\.)spotify\.com$/, "spotify", "Spotify"],
+    [/(^|\.)deezer\.com$/, "deezer", "Deezer"],
+    [/(^|\.)deezer\.page\.link$/, "deezer", "Deezer"],
+    [/(^|\.)music\.apple\.com$/, "apple", "Apple Music"],
+    [/(^|\.)youtube\.com$/, "youtube", "YouTube"],
+    [/(^|\.)youtu\.be$/, "youtube", "YouTube"],
+    [/(^|\.)tiktok\.com$/, "tiktok", "TikTok"],
+    [/(^|\.)instagram\.com$/, "instagram", "Instagram"]
+  ];
+  function normalizeUrl(raw) {
+    let s = String(raw ?? "").trim().replace(/[)\].,;!?]+$/, "");
+    if (!s) return "";
+    if (!/^https?:\/\//i.test(s)) s = "https://" + s.replace(/^\/+/, "");
+    try { return new URL(s).href; } catch (e) { return ""; }
+  }
+  /* Détecte la plateforme d'un lien collé. field = champ du titre où le ranger,
+     ou null si reconnu mais non rangeable (page DistroKid) / inconnu. */
+  function detectPlatform(raw) {
+    const url = normalizeUrl(raw);
+    if (!url) return { url: "", field: null, label: "Lien illisible", known: false };
+    const u = new URL(url), host = u.hostname.toLowerCase().replace(/^www\./, "");
+    if (host === "distrokid.com" || host.endsWith(".distrokid.com")) {
+      if (/hyperfollow/i.test(u.pathname)) return { url, field: "hyperfollow", label: "HyperFollow", known: true };
+      return { url, field: null, label: "DistroKid", known: true };
+    }
+    for (const [re, field, label] of DOMAIN_FIELDS)
+      if (re.test(host)) return { url, field, label, known: true };
+    return { url, field: null, label: host, known: false };
+  }
+  /* Extrait tous les liens d'un texte collé (un par ligne ou mélangés au texte). */
+  function extractLinks(text) {
+    const found = String(text ?? "").match(/https?:\/\/[^\s<>"']+|www\.[^\s<>"']+/gi) || [];
+    return found.map(normalizeUrl).filter(Boolean);
+  }
+  function classifyLinks(text) {
+    return extractLinks(text).map(detectPlatform);
+  }
+  /* Range les liens collés dans les bons champs. Pure : ne modifie pas l'original. */
+  function applyLinks(track, text) {
+    const next = Object.assign({}, track || {});
+    const results = [], unknown = [];
+    for (const item of classifyLinks(text)) {
+      if (item.field) {
+        const replaced = !!String(next[item.field] || "").trim() && next[item.field] !== item.url;
+        next[item.field] = item.url;
+        results.push({ field: item.field, label: item.label, url: item.url, replaced });
+      } else unknown.push(item);
+    }
+    return { track: next, results, unknown };
+  }
+  /* Pastilles d'état de connexion d'un titre (lien présent / absent). */
+  function linkStatus(track) {
+    return ALL_LINK_FIELDS.map(([field, label]) => {
+      const url = String((track || {})[field] ?? "").trim();
+      return { field, label, url, present: !!url };
+    });
+  }
+  /* Recherches officielles par plateforme pour retrouver le titre en un tap. */
+  function searchLinks(track) {
+    const q = encodeURIComponent(((track && track.artist) || "") + " " + ((track && track.title) || ""));
+    const qPlus = encodeURIComponent(((track && track.artist) || "") + " " + ((track && track.title) || "")).replace(/%20/g, "+");
+    return [
+      { field: "spotify", label: "Chercher sur Spotify", url: "https://open.spotify.com/search/" + q },
+      { field: "deezer", label: "Chercher sur Deezer", url: "https://www.deezer.com/search/" + q },
+      { field: "apple", label: "Chercher sur Apple Music", url: "https://music.apple.com/fr/search?term=" + q },
+      { field: "youtube", label: "Chercher sur YouTube", url: "https://www.youtube.com/results?search_query=" + qPlus },
+      { field: "tiktok", label: "Chercher sur TikTok", url: "https://www.tiktok.com/search?q=" + q }
+    ];
+  }
+  /* Pack de liens propre à partager. Chaîne vide si aucun lien connu. */
+  function linkPack(track) {
+    const present = linkStatus(track).filter(l => l.present);
+    if (!present.length) return "";
+    const head = "🎵 « " + ((track && track.title) || "Titre") + " » — " + ((track && track.artist) || "Eric James");
+    return [head, "Écouter partout :", ...present.map(l => "• " + l.label + " : " + l.url)].join("\n");
+  }
+  const api = { CALENDAR, LINK_FIELDS, ALL_LINK_FIELDS, num, clamp, addDays, daysBetween, calendarFor, median, extractScore,
     trackScore, parseCSV, toCSV, buildICS, spotifyPitch, distributorBrief, curatorMessage, socialCaptions,
     creativePrompts, healthScore, diagnostics, nextBestAction, recommendations, winningClip, hookLab, plan28,
-    priorityTrack, latestStat, testedClips };
+    priorityTrack, latestStat, testedClips,
+    normalizeUrl, detectPlatform, extractLinks, classifyLinks, applyLinks, linkStatus, searchLinks, linkPack };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.KMBCore = api;
 })(typeof window !== "undefined" ? window : globalThis);

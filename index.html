@@ -14,9 +14,12 @@
 <body>
 <header class="topbar">
   <div class="brand"><span class="logo" aria-hidden="true">K</span>
-    <div><strong>KARMA Music Boost <span class="version-badge">V2</span></strong><small id="sync-state">Mode local</small></div>
+    <div><strong>KARMA Music Boost <span class="version-badge">V3</span></strong><small id="sync-state">Mode local</small></div>
   </div>
-  <button class="icon-btn" id="open-backup" aria-label="Import et sauvegarde">⇅</button>
+  <div class="row" style="flex-wrap:nowrap">
+    <button class="icon-btn" id="open-connections" aria-label="Connexions DistroKid et plateformes">🔗</button>
+    <button class="icon-btn" id="open-backup" aria-label="Import et sauvegarde">⇅</button>
+  </div>
 </header>
 
 <main id="app" tabindex="-1">
@@ -26,6 +29,7 @@
   <section class="screen" id="screen-playlists" aria-label="Playlists" hidden></section>
   <section class="screen" id="screen-stats" aria-label="Statistiques" hidden></section>
   <section class="screen" id="screen-pilotage" aria-label="Pilotage" hidden></section>
+  <section class="screen" id="screen-connections" aria-label="Connexions DistroKid et plateformes" hidden></section>
   <section class="screen" id="screen-backup" aria-label="Import et sauvegarde" hidden></section>
 </main>
 

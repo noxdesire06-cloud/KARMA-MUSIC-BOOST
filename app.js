@@ -21,6 +21,35 @@ const PLATFORM_LINKS = [
   ["ChatGPT", "https://chatgpt.com/"],
   ["LoreMotion", "https://www.loremotion.com/"]
 ];
+/* V3 : liens officiels uniquement. DistroKid n'a pas d'API publique :
+   connexion par boutons directs, tu te connectes sur leur site, aucun mot de passe ici. */
+const DISTROKID_LINKS = [
+  ["🎵 Mes musiques DistroKid", "https://distrokid.com/mymusic/"],
+  ["🔗 HyperFollow (liens de partage)", "https://distrokid.com/hyperfollow/"],
+  ["⬆ Nouvel upload", "https://distrokid.com/new/"],
+  ["🎁 Outils promo (Playlist Spotlight, Wheel of Playlist…)", "https://distrokid.com/goodies/"],
+  ["🏠 Accueil DistroKid", "https://distrokid.com/"]
+];
+const ARTIST_LINKS = [
+  ["Spotify for Artists", "https://artists.spotify.com/"],
+  ["Deezer for Creators", "https://creators.deezer.com/"],
+  ["Apple Music for Artists", "https://artists.apple.com/"],
+  ["YouTube Studio", "https://studio.youtube.com/"],
+  ["TikTok", "https://www.tiktok.com/"],
+  ["Instagram", "https://www.instagram.com/"]
+];
+const ARTIST_ACCOUNTS = [
+  ["spotify", "Spotify for Artists réclamé", "https://artists.spotify.com/",
+   "Pitchs, Canvas, stats d'écoute : indispensable avant chaque sortie."],
+  ["deezer", "Deezer for Creators réclamé", "https://creators.deezer.com/",
+   "Stats Deezer et profil artiste à jour."],
+  ["apple", "Apple Music for Artists réclamé", "https://artists.apple.com/",
+   "Stats Apple Music et page artiste."],
+  ["youtube", "YouTube Official Artist Channel demandé", "https://studio.youtube.com/",
+   "Chaîne officielle artiste : tes titres DistroKid regroupés sur ta chaîne."],
+  ["tiktok", "Compte TikTok artiste prêt", "https://www.tiktok.com/",
+   "Bio avec le lien HyperFollow, sons officiels rattachés à tes clips."]
+];
 const TRACK_STATUSES = ["À préparer", "En production", "Déposé DistroKid", "Pitché", "Pré-save ouvert", "Sorti (catalogue)", "En pause"];
 const HOOKS = ["Refrain immédiat", "Phrase-histoire", "Performance"];
 const CONTENT_PLATFORMS = ["TikTok", "Instagram Reels", "YouTube Shorts", "YouTube", "Autre"];
@@ -38,7 +67,7 @@ function blankTrack(patch) {
 }
 function seedState() {
   return {
-    version: 2, lastBackup: "", tasksDone: {}, plan28: null, hookSeed: 0, hookTrackId: "",
+    version: 3, lastBackup: "", tasksDone: {}, plan28: null, hookSeed: 0, hookTrackId: "", artistAccounts: {},
     tracks: [
       blankTrack({ title: "J'ai longtemps cru", artist: "S1 PÆRX", status: "Sorti (catalogue)" }),
       blankTrack({ title: "ENJOY YOUR LIFE", artist: "Eric James", status: "À préparer", genre: "Funk / rap", mood: "joyeuse, envie de vivre" })
@@ -54,6 +83,7 @@ function seedState() {
 let state = loadState();
 let editingTrack = null, editingContent = null, editingCurator = null, editingStat = null;
 let trackQuery = "", trackFilter = "Tous", statsTrackId = "", pendingImport = null;
+let connectionsTrackId = "", lastPasteHtml = "";
 
 function loadState() {
   try {
@@ -64,6 +94,7 @@ function loadState() {
     s.contents = s.contents || []; s.curators = s.curators || []; s.stats = s.stats || [];
     s.tasksDone = s.tasksDone || {}; s.lastBackup = s.lastBackup || "";
     s.plan28 = s.plan28 || null; s.hookSeed = s.hookSeed || 0; s.hookTrackId = s.hookTrackId || "";
+    s.artistAccounts = s.artistAccounts || {};
     return s;
   } catch (e) { return seedState(); }
 }
@@ -121,11 +152,12 @@ function priorityActions() {
 function showScreen(name) {
   document.querySelectorAll(".screen").forEach(s => s.hidden = s.id !== "screen-" + name);
   document.querySelectorAll(".bottom-nav button").forEach(b => b.classList.toggle("active", b.dataset.screen === name));
-  ({ today: renderToday, tracks: renderTracks, content: renderContent, playlists: renderPlaylists, stats: renderStats, pilotage: renderPilotage, backup: renderBackup })[name]();
+  ({ today: renderToday, tracks: renderTracks, content: renderContent, playlists: renderPlaylists, stats: renderStats, pilotage: renderPilotage, connections: renderConnections, backup: renderBackup })[name]();
   window.scrollTo({ top: 0 });
 }
 document.querySelectorAll(".bottom-nav button").forEach(b => b.addEventListener("click", () => showScreen(b.dataset.screen)));
 $("#open-backup").addEventListener("click", () => showScreen("backup"));
+$("#open-connections").addEventListener("click", () => showScreen("connections"));
 
 /* ---------- Aujourd'hui ---------- */
 function renderToday() {
@@ -158,12 +190,18 @@ function renderToday() {
     </article>` : ""}
     ${(() => { const h = C.healthScore(state, todayISO()); const nba = C.nextBestAction(state, todayISO()); return `
     <article class="card hero">
-      <div class="row between"><div><span class="badge">Pilotage V2 · santé ${h.total}/100</span>
+      <div class="row between"><div><span class="badge">Pilotage · santé ${h.total}/100</span>
       <h3>Prochaine meilleure action</h3><p class="muted">${esc(nba.title)}</p></div>
       <div class="score">${h.total}<small class="muted" style="font-size:16px">/100</small></div></div>
       <div class="meter"><i style="width:${h.total}%"></i></div>
       <button class="btn primary" data-action="goto" data-screen="pilotage">Ouvrir le Pilotage</button>
     </article>`; })()}
+    <article class="card hero">
+      <span class="badge">🔗 Connexions V3</span>
+      <h3>DistroKid et plateformes reliés</h3>
+      <p class="muted">Ouvre DistroKid, HyperFollow et tes comptes artistes en un tap. Colle un lien copié là-bas : il se range tout seul dans le bon titre.</p>
+      <button class="btn primary big-btn" data-action="goto" data-screen="connections">Ouvrir les Connexions →</button>
+    </article>
     <h2>Ouvrir mes plateformes</h2>
     <div class="grid links">${PLATFORM_LINKS.map(([n, u]) =>
       `<a class="btn" href="${u}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>
@@ -221,7 +259,18 @@ function trackCard(t) {
     <div class="meter"><i style="width:${s.total}%"></i></div>
     <p class="small"><span class="badge ${s.total >= 75 ? "ok" : s.total >= 45 ? "warn" : ""}">${esc(s.verdict)}</span></p>
     <p class="muted small">Accroche ${s.parts.hook} · Intention ${s.parts.intention} · Conversion ${s.parts.conversion} · Adéquation ${s.parts.fit} · Exploitation ${s.parts.exploit}</p>
+    <div class="chips" aria-label="État des liens du titre">${C.linkStatus(t).map(l =>
+      `<span class="chip ${l.present ? "on" : "off"}">${l.present ? "✓" : "○"} ${esc(l.label)}</span>`).join("")}</div>
     ${links.length ? `<div class="row">${links.map(([n, u]) => `<a class="btn" href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>` : ""}
+    <details><summary>Retrouver et partager les liens</summary>
+      <p class="muted small">Un tap ouvre la recherche officielle de la plateforme sur ton titre : copie le vrai lien là-bas, puis colle-le dans Connexions, il se rangera tout seul.</p>
+      <div class="grid links">${C.searchLinks(t).map(l =>
+        `<a class="btn" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join("")}</div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn primary" data-action="copy-pack" data-id="${t.id}">Copier le pack de liens</button>
+        <button class="btn" data-action="share-pack" data-id="${t.id}">Partager le pack</button>
+      </div>
+    </details>
     ${cal.length ? `<details><summary>Calendrier de sortie et checklist</summary>
       ${cal.map(task => `<div class="check ${state.tasksDone[task.key] ? "done" : ""}">
         <input type="checkbox" data-task-key="${esc(task.key)}" ${state.tasksDone[task.key] ? "checked" : ""} aria-label="${esc(task.label)}">
@@ -453,7 +502,7 @@ function renderPilotage() {
     ? C.plan28(state, planTrack, state.plan28.startDate) : [];
   const planDone = plan.filter(s => state.tasksDone[s.key]).length;
   $("#screen-pilotage").innerHTML = `
-    <h1>Pilotage <span class="version-badge">V2</span></h1>
+    <h1>Pilotage <span class="version-badge">V3</span></h1>
     <p class="muted">Analyse automatique de tes données réelles. Aucun chiffre inventé : si une donnée manque, l'application te dit exactement quoi saisir.</p>
     <article class="card hero">
       <div class="row between"><div><span class="badge">Score de santé</span>
@@ -527,6 +576,86 @@ function renderPilotage() {
     state.hookTrackId = e.target.value; save(); renderPilotage();
     toast("Accroches adaptées à « " + (trackById(e.target.value)?.title || "") + " » ✓");
   });
+}
+
+/* ---------- Connexions V3 : DistroKid + plateformes, liens qui se rangent ---------- */
+function linkChips(t) {
+  return `<div class="chips" aria-label="État des liens du titre">${C.linkStatus(t).map(l =>
+    `<span class="chip ${l.present ? "on" : "off"}">${l.present ? "✓" : "○"} ${esc(l.label)}</span>`).join("")}</div>`;
+}
+function renderConnections() {
+  if (!connectionsTrackId || !trackById(connectionsTrackId)) {
+    const top = C.priorityTrack(state);
+    connectionsTrackId = top ? top.track.id : (state.tracks[0] ? state.tracks[0].id : "");
+  }
+  const t = trackById(connectionsTrackId);
+  const accounts = state.artistAccounts || {};
+  const claimed = ARTIST_ACCOUNTS.filter(([k]) => accounts[k]).length;
+  $("#screen-connections").innerHTML = `
+    <h1>Connexions <span class="version-badge">V3</span></h1>
+    <p class="muted">Tout est relié à DistroKid et à tes plateformes par des boutons directs officiels.
+    DistroKid ne propose pas de connexion automatique aux applications : tu te connectes sur leur site,
+    <strong>aucun mot de passe n'est demandé ni stocké ici</strong>. Copie un lien là-bas, colle-le ci-dessous, il se range tout seul.</p>
+    <article class="card hero">
+      <h3 style="margin-top:0">DistroKid — un tap</h3>
+      <div class="grid links">${DISTROKID_LINKS.map(([n, u]) =>
+        `<a class="btn big-btn" href="${u}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>
+      <p class="muted small">Playlist Spotlight et Wheel of Playlist sont dans les outils promo DistroKid (Goodies).</p>
+    </article>
+    <article class="card">
+      <h3 style="margin-top:0">Mes comptes artistes — un tap</h3>
+      <div class="grid links">${ARTIST_LINKS.map(([n, u]) =>
+        `<a class="btn big-btn" href="${u}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>
+    </article>
+    <article class="card hero">
+      <h3 style="margin-top:0">📋 Coller un lien, tout se range</h3>
+      <p class="muted small">Colle un lien HyperFollow, Spotify, Deezer, Apple, YouTube, TikTok ou Instagram —
+      ou plusieurs d'un coup, un par ligne. La plateforme est détectée automatiquement et le lien est enregistré dans le bon champ du titre.</p>
+      <label>Titre concerné<select id="paste-track">${state.tracks.map(tr =>
+        `<option value="${tr.id}" ${t && tr.id === t.id ? "selected" : ""}>${esc(tr.title || "Sans titre")} — ${esc(tr.artist || "")}</option>`).join("")}</select></label>
+      ${t ? linkChips(t) : ""}
+      <label>Lien(s) à ranger<textarea id="paste-links" rows="4" inputmode="url"
+        placeholder="Colle ici, par exemple :&#10;https://distrokid.com/hyperfollow/…&#10;https://open.spotify.com/track/…"></textarea></label>
+      <button class="btn primary big-btn" data-action="paste-links">Ranger les liens ✓</button>
+      <div id="paste-result">${lastPasteHtml}</div>
+    </article>
+    ${t ? `<article class="card">
+      <h3 style="margin-top:0">Retrouver « ${esc(t.title || "Sans titre")} » sur les plateformes</h3>
+      <p class="muted small">Recherche officielle artiste + titre en un tap. Copie le vrai lien du titre là-bas, puis colle-le ci-dessus.</p>
+      <div class="grid links">${C.searchLinks(t).map(l =>
+        `<a class="btn" href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label)}</a>`).join("")}</div>
+      <div class="row" style="margin-top:10px">
+        <button class="btn primary" data-action="copy-pack" data-id="${t.id}">Copier le pack de liens</button>
+        <button class="btn" data-action="share-pack" data-id="${t.id}">Partager le pack</button>
+      </div>
+    </article>` : `<div class="empty">Ajoute d'abord un titre dans Titres.</div>`}
+    <article class="card">
+      <div class="row between"><h3 style="margin-top:0">Comptes artistes à réclamer</h3>
+      <span class="badge ${claimed === ARTIST_ACCOUNTS.length ? "ok" : "warn"}">${claimed}/${ARTIST_ACCOUNTS.length}</span></div>
+      <div class="meter"><i style="width:${claimed / ARTIST_ACCOUNTS.length * 100}%"></i></div>
+      ${ARTIST_ACCOUNTS.map(([k, label, url, detail]) => `
+        <div class="check plan-check ${accounts[k] ? "done" : ""}">
+          <input type="checkbox" data-account-key="${k}" ${accounts[k] ? "checked" : ""} aria-label="${esc(label)}">
+          <div style="flex:1"><div class="check-label"><strong>${esc(label)}</strong></div>
+          <div class="muted small">${esc(detail)}</div></div>
+          <a class="btn" href="${url}" target="_blank" rel="noopener">Ouvrir</a>
+        </div>`).join("")}
+      <p class="muted small">Coche quand le compte est réclamé : c'est sauvegardé sur ton téléphone${session() ? " et dans ta synchro" : ""}.</p>
+    </article>`;
+  const sel = $("#paste-track");
+  if (sel) sel.addEventListener("change", e => {
+    connectionsTrackId = e.target.value; lastPasteHtml = ""; renderConnections();
+    toast("Liens à ranger pour « " + (trackById(e.target.value)?.title || "") + " »");
+  });
+}
+async function sharePack(t) {
+  const pack = C.linkPack(t);
+  if (!pack) return toast("Aucun lien connu pour « " + (t.title || "") + " » : colle d'abord un lien ci-dessus.");
+  if (navigator.share) {
+    try { await navigator.share({ title: "« " + (t.title || "") + " » — " + (t.artist || ""), text: pack }); toast("Pack partagé ✓"); return; }
+    catch (e) { if (e && e.name === "AbortError") return; }
+  }
+  copyText(pack, "Pack de liens");
 }
 
 /* ---------- Import / Sauvegarde / Supabase ---------- */
@@ -709,6 +838,29 @@ document.addEventListener("click", async e => {
       state.plan28 = { trackId: top.track.id, startDate: todayISO() }; save(); renderPilotage();
       toast("Plan 28 jours démarré pour « " + (top.track.title || "") + " » ✓");
     }
+    else if (a === "paste-links") {
+      const t = trackById(connectionsTrackId);
+      if (!t) return toast("Choisis d'abord un titre.");
+      const text = ($("#paste-links") || {}).value || "";
+      if (!text.trim()) return toast("Colle d'abord un lien dans le champ.");
+      const { track: next, results, unknown } = C.applyLinks(t, text);
+      if (!results.length && !unknown.length)
+        return toast("Aucun lien reconnu : colle une adresse complète en https://…");
+      Object.assign(t, next); save();
+      const lines = results.map(r => `<p>✓ Lien ${esc(r.label)} enregistré pour « ${esc(t.title || "")} »${r.replaced ? " (remplace l'ancien)" : ""}</p>`);
+      for (const u of unknown) lines.push(u.known
+        ? `<p>○ Lien ${esc(u.label)} reconnu, mais ce n'est pas un lien de titre à ranger : ouvre-le depuis les boutons DistroKid ci-dessus.</p>`
+        : `<p>✕ Lien non reconnu (${esc(u.label)}) : plateformes acceptées HyperFollow, Spotify, Deezer, Apple, YouTube, TikTok, Instagram.</p>`);
+      lastPasteHtml = `<div class="paste-result">${lines.join("")}</div>`;
+      renderConnections();
+      toast(results.length ? results.length + " lien(s) rangé(s) pour « " + (t.title || "") + " » ✓" : "Aucun lien rangé, voir le détail.");
+    }
+    else if (a === "copy-pack") {
+      const t = trackById(id); const pack = t && C.linkPack(t);
+      if (!pack) toast("Aucun lien connu pour ce titre : colle d'abord un lien dans Connexions.");
+      else { copyText(pack, "Pack de liens"); btn.textContent = "Copié ✓"; }
+    }
+    else if (a === "share-pack") { const t = trackById(id); if (t) await sharePack(t); }
     else if (a === "confirm-import") confirmImport();
     else if (a === "reset-all") { if (confirm("Tout effacer et repartir des 2 titres de départ ?")) {
       state = seedState(); save(); showScreen("today"); toast("Données réinitialisées."); } }
@@ -727,6 +879,10 @@ document.addEventListener("change", e => {
   const key = e.target.dataset && e.target.dataset.taskKey;
   if (key) { state.tasksDone[key] = e.target.checked; save(); renderTracks();
     toast(e.target.checked ? "Action cochée ✓" : "Action décochée"); }
+  const accountKey = e.target.dataset && e.target.dataset.accountKey;
+  if (accountKey) { state.artistAccounts = state.artistAccounts || {};
+    state.artistAccounts[accountKey] = e.target.checked; save(); renderConnections();
+    toast(e.target.checked ? "Compte artiste coché ✓" : "Compte décoché"); }
   const planKey = e.target.dataset && e.target.dataset.planKey;
   if (planKey) { state.tasksDone[planKey] = e.target.checked; save(); renderPilotage();
     toast(e.target.checked ? "Étape du plan faite ✓" : "Étape décochée"); }

@@ -115,3 +115,13 @@ pre.copy{white-space:pre-wrap;word-break:break-word;background:rgba(0,0,0,.3);bo
 .plan-check input[type="checkbox"]{width:32px;height:32px;min-height:32px;flex:0 0 32px;margin-top:2px}
 .diag h3{margin-top:8px}
 @media (min-width:720px){ h1{font-size:32px} main{padding-top:22px} }
+/* V3 Connexions */
+.chips{display:flex;flex-wrap:wrap;gap:7px;margin:10px 0}
+.chip{display:inline-flex;align-items:center;gap:4px;padding:6px 11px;border-radius:999px;
+  font-size:13px;font-weight:700;border:1px solid rgba(255,255,255,.16)}
+.chip.on{background:rgba(74,222,128,.18);color:var(--ok);border-color:rgba(74,222,128,.45)}
+.chip.off{background:rgba(255,255,255,.05);color:var(--muted)}
+#paste-links{min-height:118px;font-size:15px}
+.paste-result{background:rgba(0,0,0,.28);border:1px solid rgba(74,222,128,.4);
+  border-radius:14px;padding:12px 14px;margin-top:12px;line-height:1.45}
+.paste-result p{margin:6px 0}
