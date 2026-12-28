@@ -61,7 +61,7 @@ class TestFiles(unittest.TestCase):
         self.assertIn("version-badge", read("index.html"))
         self.assertIn("Pilotage", read("index.html"))
         self.assertIn("Connexions", read("index.html"))
-        self.assertIn('CACHE = "karma-music-boost-v5-pros"', read("sw.js"))
+        self.assertIn('CACHE = "karma-music-boost-v5-liens"', read("sw.js"))
         app = read("app.js")
         for token in ["renderPilotage", "healthScore", "nextBestAction", "recommendations",
                       "hookLab", "plan28", "regen-hooks", "copy-hook", "start-plan",
@@ -93,7 +93,7 @@ class TestFiles(unittest.TestCase):
         self.assertIn("catalogTracks()", app)
         self.assertIn("tracks: catalogTracks()", app)
         self.assertNotIn("S1 PÆRX", app)
-        self.assertIn("Catalogue DistroKid chargé : 239 titres ✓", app)
+        self.assertIn("Catalogue DistroKid chargé : 239 titres, liens des 50 récentes complétés ✓", app)
         self.assertIn("CATALOG.baseline", app)
         html = read("index.html")
         self.assertLess(html.index("catalogue.js"), html.index("app.js"))
@@ -597,11 +597,13 @@ class TestCoreLogic(unittest.TestCase):
                          "https://distrokid.com/hyperfollow/sej1/j-ai-pas-envie")
         self.assertEqual(r["longtemps"]["artist"], "SEMPER REX")
         self.assertEqual(r["enjoy"]["artist"], "KarManoX")
-        # Rien d'inventé : seuls les deux titres vérifiés portent liens/codes/date.
-        self.assertEqual(sorted(r["withLinks"]), ["J ai pas envie", "La zizanie"])
-        self.assertEqual(r["withIsrc"], 2)
-        self.assertEqual(r["withUpc"], 1)
-        self.assertEqual(r["withDate"], 1)
+        # Rien d'inventé : 50 récentes complétées depuis DistroKid + « J ai pas envie ».
+        self.assertEqual(len(r["withLinks"]), 51)
+        self.assertIn("La zizanie", r["withLinks"])
+        self.assertIn("J ai pas envie", r["withLinks"])
+        self.assertEqual(r["withIsrc"], 39)   # 37 traitées + La zizanie + J ai pas envie
+        self.assertEqual(r["withUpc"], 38)
+        self.assertEqual(r["withDate"], 38)
         self.assertEqual(r["baseline"]["date"], "2026-12-28")
         self.assertEqual(r["baseline"]["days365"], 36830)
         self.assertEqual(r["baseline"]["days90"], 20668)
@@ -648,7 +650,7 @@ class TestCoreLogic(unittest.TestCase):
         self.assertEqual(r["zizanieRank"], 1)
         # Drapeau de migration persisté : pas de réinjection après suppression.
         app = read("app.js")
-        self.assertIn('const CATALOG_MIGRATION = "distrokid-239-v1"', app)
+        self.assertIn('const CATALOG_MIGRATION = "distrokid-239-v2-liens50"', app)
         self.assertIn("catalogMigration: CATALOG_MIGRATION", app)
         self.assertIn("s.catalogMigration === CATALOG_MIGRATION) return null", app)
         self.assertIn("s.catalogMigration = CATALOG_MIGRATION", app)
@@ -796,13 +798,73 @@ class TestCoreLogic(unittest.TestCase):
         peak = [g for g in r["goals"] if "7 jours" in g["label"]][0]
         self.assertEqual((peak["current"], peak["target"]), (61, 5000))
         links = [g for g in r["goals"] if "HyperFollow" in g["label"]][0]
-        self.assertEqual((links["current"], links["target"]), (2, 239))
+        self.assertEqual((links["current"], links["target"]), (51, 239))
         self.assertEqual(len(r["comparison"]), 4)
         self.assertTrue(any("9" in c["mine"] and "783" in c["mine"] for c in r["comparison"]))
         for kind in ["Canvas Spotify", "Mini Video", "Carte Promo"]:
             self.assertIn(kind, r["queueKinds"])
         self.assertTrue(r["queueUrlsOk"])
 
+
+    def test_liens_distrokid_50_completes_et_migration_existante(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const cat = require('./catalogue.js');
+          const first50 = cat.tracks.slice(0, 50);
+          const rest = cat.tracks.slice(50, 238); // rangs 51..238, hors « J ai pas envie »
+          const phenomene = cat.tracks.find(t => t.title === 'Phénomène');
+          const zizanie = cat.tracks[0];
+          /* Utilisateur existant V5 : 239 titres déjà en localStorage sans les
+             liens des 50 récentes, avec données saisies à conserver. */
+          const existing = cat.tracks.map(t => ({id:'dk-'+t.catalogRank, title:t.title,
+            artist:t.artist, catalogRank:t.catalogRank, status:'Sorti (catalogue)',
+            scoreManual:{}}));
+          existing[0].isrc = 'QT6G62600169';
+          existing[0].hyperfollow = 'https://distrokid.com/hyperfollow/kaormonix/la-zizanie';
+          existing[19].genre = 'Funk / rap';           // Enjoy your life, saisi
+          existing[14].hyperfollow = 'https://exemple.test/mon-lien'; // saisi, à garder
+          const m = C.migrateCatalog(existing, cat.tracks, rec => 'dk-' + rec.catalogRank);
+          const byRank = Object.fromEntries(m.tracks.map(t => [t.catalogRank, t]));
+          console.log(JSON.stringify({
+            first50Hyperfollow: first50.filter(t=>t.hyperfollow).length,
+            first50Spotify: first50.filter(t=>t.spotify).length,
+            first50Apple: first50.filter(t=>t.apple).length,
+            first50Date: first50.filter(t=>t.releaseDate).length,
+            first50Isrc: first50.filter(t=>t.isrc).length,
+            enCours: first50.filter(t=>t.status==='En cours de traitement').length,
+            restWithAnything: rest.filter(t=>t.hyperfollow||t.spotify||t.apple||t.deezer||
+                                            t.releaseDate||t.isrc||t.upc).length,
+            phenomeneApple: phenomene.apple, phenomeneHyperfollow: phenomene.hyperfollow,
+            zizanieIsrc: zizanie.isrc,
+            migTotal: m.total, migAdded: m.added,
+            migSpotify: m.tracks.filter(t=>t.spotify).length,
+            migHyperfollow: m.tracks.filter(t=>t.hyperfollow).length,
+            migEnCours: m.tracks.filter(t=>t.status==='En cours de traitement').length,
+            migGenreKept: byRank[20].genre, migLinkKept: byRank[15].hyperfollow,
+            migDate15: byRank[15].releaseDate, migIsrc15: byRank[15].isrc,
+            migIdKept: byRank[30].id}));
+        """)
+        self.assertEqual(r["first50Hyperfollow"], 50)
+        self.assertEqual(r["first50Spotify"], 37)
+        self.assertEqual(r["first50Apple"], 37)
+        self.assertEqual(r["first50Date"], 37)
+        self.assertEqual(r["first50Isrc"], 38)  # 37 traitées + La zizanie déjà connu
+        self.assertEqual(r["enCours"], 13)
+        self.assertEqual(r["restWithAnything"], 0)  # aucun lien inventé hors relevé
+        self.assertIn("my-shady", r["phenomeneApple"])       # anomalie gardée telle quelle
+        self.assertIn("my-shady", r["phenomeneHyperfollow"])
+        self.assertEqual(r["zizanieIsrc"], "QT6G62600169")   # jamais écrasé par un vide
+        # Migration existante : aucun doublon, liens reçus, données saisies intactes.
+        self.assertEqual(r["migTotal"], 239)
+        self.assertEqual(r["migAdded"], 0)
+        self.assertEqual(r["migSpotify"], 38)
+        self.assertEqual(r["migHyperfollow"], 51)
+        self.assertEqual(r["migEnCours"], 13)
+        self.assertEqual(r["migGenreKept"], "Funk / rap")
+        self.assertEqual(r["migLinkKept"], "https://exemple.test/mon-lien")
+        self.assertEqual(r["migDate15"], "2026-12-02")
+        self.assertTrue(r["migIsrc15"])
+        self.assertEqual(r["migIdKept"], "dk-30")
 
 
 if __name__ == "__main__":

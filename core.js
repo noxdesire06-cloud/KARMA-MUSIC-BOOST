@@ -528,6 +528,10 @@
     const fillOnly = !!(options && options.fillOnly);
     const tracks = (existing || []).map(t => Object.assign({}, t));
     const byIdentity = new Map(tracks.map(t => [catalogIdentity(t), t]));
+    /* Repli titre+artiste : une fiche existante sans ISRC doit recevoir
+       l'ISRC/liens du catalogue, pas créer un doublon. */
+    const taKey = t => normKey(t && t.title) + "|" + normKey(t && t.artist);
+    const byTitleArtist = new Map(tracks.map(t => [taKey(t), t]));
     const seenImport = new Set();
     let added = 0, updated = 0, skipped = 0;
     (records || []).forEach((raw, index) => {
@@ -536,23 +540,30 @@
       const identity = catalogIdentity(rec);
       if (seenImport.has(identity)) { skipped++; return; }
       seenImport.add(identity);
-      const found = byIdentity.get(identity);
+      const found = byIdentity.get(identity) || byTitleArtist.get(taKey(rec));
       if (found) {
         let changed = false;
         for (const [k, v] of Object.entries(rec)) {
           if (!v || found[k] === v) continue;
           /* fillOnly : on complète les champs vides sans écraser les données
              saisies par l'utilisateur ; le rang catalogue, lui, se met à jour. */
-          if (fillOnly && k !== "catalogRank" && String(found[k] ?? "").trim() !== "") continue;
+          /* Le statut générique du catalogue laisse place au statut réel
+             DistroKid (ex. « En cours de traitement ») ; un statut choisi
+             par l'utilisateur n'est jamais écrasé. */
+          const genericStatus = k === "status" && found[k] === "Sorti (catalogue)";
+          if (fillOnly && k !== "catalogRank" && !genericStatus && String(found[k] ?? "").trim() !== "") continue;
           found[k] = v; changed = true;
         }
+        byIdentity.set(catalogIdentity(found), found);
+        byTitleArtist.set(taKey(found), found);
         if (changed) updated++; else skipped++;
       } else {
         const track = Object.assign({}, rec, {
           id: idFactory ? idFactory(rec, index) : "catalog-" + identity.replace(/[^a-z0-9]+/gi, "-"),
           scoreManual: { hook: "", intention: "", conversion: "", fit: "", exploit: "" }
         });
-        tracks.push(track); byIdentity.set(identity, track); added++;
+        tracks.push(track); byIdentity.set(identity, track);
+        byTitleArtist.set(taKey(track), track); added++;
       }
     });
     return { tracks, added, updated, skipped, total: tracks.length };

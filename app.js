@@ -2,7 +2,7 @@
 "use strict";
 const C = window.KMBCore;
 const CATALOG = window.KMB_CATALOG || { tracks: [], baseline: null };
-const CATALOG_MIGRATION = "distrokid-239-v1";
+const CATALOG_MIGRATION = "distrokid-239-v2-liens50";
 const CFG = window.KARMA_MUSIC_CONFIG || {};
 const LS_KEY = "karma-music-boost-v1";
 const SESSION_KEY = "karma-music-boost-session";
@@ -1028,7 +1028,7 @@ function confirmImport() {
     }
   }
   pendingImport = null; save(); renderBackup();
-  if (catalogToastPending) { catalogToastPending = false; toast("Catalogue DistroKid chargé : 239 titres ✓"); }
+  if (catalogToastPending) { catalogToastPending = false; toast("Catalogue DistroKid chargé : 239 titres, liens des 50 récentes complétés ✓"); }
   else toast(`Import terminé : ${added} ajouté(s), ${skipped} doublon(s) ignoré(s).`);
 }
 async function supabaseFetch(path, options) {
@@ -1055,7 +1055,7 @@ async function syncPull() {
   const hadFlag = rows[0].data && rows[0].data.catalogMigration === CATALOG_MIGRATION;
   state = Object.assign(seedState(), rows[0].data);
   if (!hadFlag) { state.catalogMigration = ""; migrateStateCatalog(state); }
-  save(); renderBackup(); toast(hadFlag ? "Données récupérées ✓" : "Catalogue DistroKid chargé : 239 titres ✓");
+  save(); renderBackup(); toast(hadFlag ? "Données récupérées ✓" : "Catalogue DistroKid chargé : 239 titres, liens des 50 récentes complétés ✓");
 }
 
 /* ---------- Actions globales ---------- */
@@ -1240,5 +1240,5 @@ function updateSyncState() {
     : session() ? "Supabase connecté" : "Supabase configuré — non connecté";
 }
 save(); updateSyncState(); showScreen("today");
-if (catalogToastPending) { catalogToastPending = false; toast("Catalogue DistroKid chargé : 239 titres ✓"); }
+if (catalogToastPending) { catalogToastPending = false; toast("Catalogue DistroKid chargé : 239 titres, liens des 50 récentes complétés ✓"); }
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});
