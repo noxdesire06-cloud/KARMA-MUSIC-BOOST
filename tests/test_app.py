@@ -71,10 +71,10 @@ class TestFiles(unittest.TestCase):
         self.assertIn("S1 PÆRX", app)
         self.assertIn("ENJOY YOUR LIFE", app)
 
-    def test_no_secrets_and_empty_config(self):
+    def test_no_secrets_and_publishable_config(self):
         config = read("config.js")
-        self.assertIn('supabaseUrl: ""', config)
-        self.assertIn('supabasePublishableKey: ""', config)
+        self.assertIn('supabaseUrl: "https://gipobfvsjxhenduyixxx.supabase.co"', config)
+        self.assertRegex(config, r'supabasePublishableKey: "sb_publishable_[^"]+"')
         for rel in ["app.js", "core.js", "config.js", "index.html"]:
             content = read(rel)
             self.assertNotRegex(content, r"sb_secret_|service_role\s*[:=]\s*[\"']|eyJ[A-Za-z0-9_-]{20,}", rel)
