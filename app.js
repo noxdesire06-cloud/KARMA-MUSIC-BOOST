@@ -1,0 +1,644 @@
+/* KARMA Music Boost — application locale d'abord, Supabase optionnel. */
+"use strict";
+const C = window.KMBCore;
+const CFG = window.KARMA_MUSIC_CONFIG || {};
+const LS_KEY = "karma-music-boost-v1";
+const SESSION_KEY = "karma-music-boost-session";
+const $ = (s, r) => (r || document).querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const todayISO = () => new Date().toLocaleDateString("en-CA");
+const fmtDate = iso => iso ? new Date(iso + "T12:00:00").toLocaleDateString("fr-FR", { weekday: "short", day: "numeric", month: "short", year: "numeric" }) : "date à fixer";
+
+const PLATFORM_LINKS = [
+  ["DistroKid", "https://distrokid.com/"],
+  ["Spotify for Artists", "https://artists.spotify.com/"],
+  ["Deezer for Creators", "https://creators.deezer.com/"],
+  ["Apple Music for Artists", "https://artists.apple.com/"],
+  ["YouTube Studio", "https://studio.youtube.com/"],
+  ["TikTok", "https://www.tiktok.com/"],
+  ["Instagram", "https://www.instagram.com/"],
+  ["ChatGPT", "https://chatgpt.com/"],
+  ["LoreMotion", "https://www.loremotion.com/"]
+];
+const TRACK_STATUSES = ["À préparer", "En production", "Déposé DistroKid", "Pitché", "Pré-save ouvert", "Sorti (catalogue)", "En pause"];
+const HOOKS = ["Refrain immédiat", "Phrase-histoire", "Performance"];
+const CONTENT_PLATFORMS = ["TikTok", "Instagram Reels", "YouTube Shorts", "YouTube", "Autre"];
+const CONTENT_STATUSES = ["Idée", "À tourner", "Monté", "Programmé", "Publié", "Écarté"];
+const CURATOR_STATUSES = ["À contacter", "Envoyé", "À relancer", "Répondu", "Ajouté", "Refusé", "Sans réponse"];
+const STAT_PLATFORMS = ["Spotify", "Deezer", "Apple Music", "YouTube", "TikTok", "Instagram", "Autre"];
+
+function blankTrack(patch) {
+  return Object.assign({
+    id: uid(), title: "", artist: "Eric James", status: "À préparer", releaseDate: "",
+    genre: "", mood: "", story: "", comparables: "", isrc: "", upc: "", chorusStart: "",
+    hyperfollow: "", spotify: "", deezer: "", apple: "", youtube: "", tiktok: "", instagram: "",
+    scoreManual: { hook: "", intention: "", conversion: "", fit: "", exploit: "" }
+  }, patch || {});
+}
+function seedState() {
+  return {
+    version: 1, lastBackup: "", tasksDone: {},
+    tracks: [
+      blankTrack({ title: "J'ai longtemps cru", artist: "S1 PÆRX", status: "Sorti (catalogue)" }),
+      blankTrack({ title: "ENJOY YOUR LIFE", artist: "Eric James", status: "À préparer", genre: "Funk / rap", mood: "joyeuse, envie de vivre" })
+    ],
+    contents: [], stats: [],
+    curators: [
+      { id: uid(), kind: "personnelle", name: "L'essentiel d'Eric James", playlist: "L'essentiel d'Eric James", platform: "Spotify", genre: "Mes titres phares", contact: "", status: "À créer", sentDate: "", followDate: "", replyDate: "", result: "30 % mes titres / 70 % artistes compatibles" },
+      { id: uid(), kind: "personnelle", name: "Playlist ambiance", playlist: "Bonne humeur / route / soirée", platform: "Spotify", genre: "Ambiance", contact: "", status: "À créer", sentDate: "", followDate: "", replyDate: "", result: "Titre principal tôt, ancien titre plus loin" },
+      { id: uid(), kind: "personnelle", name: "Playlist découverte", playlist: "Découvertes proches de mon univers", platform: "Deezer", genre: "Découverte", contact: "", status: "À créer", sentDate: "", followDate: "", replyDate: "", result: "Mettre à jour toutes les 2 semaines" }
+    ]
+  };
+}
+let state = loadState();
+let editingTrack = null, editingContent = null, editingCurator = null, editingStat = null;
+let trackQuery = "", trackFilter = "Tous", statsTrackId = "", pendingImport = null;
+
+function loadState() {
+  try {
+    const raw = localStorage.getItem(LS_KEY);
+    if (!raw) return seedState();
+    const s = JSON.parse(raw);
+    if (!s || !Array.isArray(s.tracks)) return seedState();
+    s.contents = s.contents || []; s.curators = s.curators || []; s.stats = s.stats || [];
+    s.tasksDone = s.tasksDone || {}; s.lastBackup = s.lastBackup || "";
+    return s;
+  } catch (e) { return seedState(); }
+}
+function save() {
+  try { localStorage.setItem(LS_KEY, JSON.stringify(state)); }
+  catch (e) { toast("Stockage local plein : exporte une sauvegarde."); }
+}
+function toast(msg) {
+  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast._h); toast._h = setTimeout(() => t.classList.remove("show"), 3200);
+}
+async function copyText(text, label) {
+  try { await navigator.clipboard.writeText(text); toast((label || "Texte") + " copié."); }
+  catch (e) {
+    const ta = document.createElement("textarea"); ta.value = text; document.body.appendChild(ta);
+    ta.select(); document.execCommand("copy"); ta.remove(); toast((label || "Texte") + " copié.");
+  }
+}
+function download(name, content, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([content], { type: type || "text/plain;charset=utf-8" }));
+  a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+const trackById = id => state.tracks.find(t => t.id === id);
+const scoreOf = t => C.trackScore(t, state.contents, state.stats);
+function allTasks() {
+  const tasks = [];
+  for (const t of state.tracks) for (const task of C.calendarFor(t))
+    tasks.push(Object.assign({}, task, { done: !!state.tasksDone[task.key] }));
+  return tasks.sort((a, b) => a.date.localeCompare(b.date));
+}
+function priorityActions() {
+  const today = todayISO(); const actions = [];
+  for (const task of allTasks()) {
+    if (task.done) continue;
+    const late = task.date < today;
+    actions.push({ date: task.date, late, title: task.label + " — " + task.trackTitle,
+      detail: (late ? "En retard · " : "") + fmtDate(task.date) + " · " + task.detail, key: task.key, kind: "task" });
+  }
+  for (const cur of state.curators) {
+    if (cur.kind === "personnelle") continue;
+    const due = cur.followDate && cur.followDate <= today && ["Envoyé", "À relancer"].includes(cur.status);
+    if (due) actions.push({ date: cur.followDate, late: cur.followDate < today, kind: "curator",
+      title: "Relancer " + (cur.name || cur.playlist || "un curateur"), detail: "Une seule relance, puis on arrête." });
+  }
+  for (const c of state.contents) {
+    if (c.date && c.date <= today && !["Publié", "Écarté"].includes(c.status))
+      actions.push({ date: c.date, late: c.date < today, kind: "content",
+        title: "Publier : " + (c.title || c.hook), detail: c.platform + " · " + (trackById(c.trackId)?.title || "") });
+  }
+  return actions.sort((a, b) => (b.late - a.late) || a.date.localeCompare(b.date)).slice(0, 3);
+}
+
+/* ---------- Navigation ---------- */
+function showScreen(name) {
+  document.querySelectorAll(".screen").forEach(s => s.hidden = s.id !== "screen-" + name);
+  document.querySelectorAll(".bottom-nav button").forEach(b => b.classList.toggle("active", b.dataset.screen === name));
+  ({ today: renderToday, tracks: renderTracks, content: renderContent, playlists: renderPlaylists, stats: renderStats, backup: renderBackup })[name]();
+  window.scrollTo({ top: 0 });
+}
+document.querySelectorAll(".bottom-nav button").forEach(b => b.addEventListener("click", () => showScreen(b.dataset.screen)));
+$("#open-backup").addEventListener("click", () => showScreen("backup"));
+
+/* ---------- Aujourd'hui ---------- */
+function renderToday() {
+  const actions = priorityActions();
+  const ranked = state.tracks.map(t => ({ t, s: scoreOf(t) })).sort((a, b) => b.s.total - a.s.total);
+  const top = ranked[0];
+  const backupDue = !state.lastBackup || (Date.now() - new Date(state.lastBackup).getTime() > 7 * 864e5);
+  $("#screen-today").innerHTML = `
+    <h1>Aujourd'hui</h1>
+    <p class="muted">1 titre, 4 semaines, 3 extraits testés, 1 décision. Voici tes 3 actions maximum.</p>
+    ${backupDue ? `<div class="card"><strong>⚠ Sauvegarde à faire</strong>
+      <p class="muted small">Exporte tes données une fois par semaine, surtout en mode local.</p>
+      <button class="btn primary" data-action="goto-backup">Exporter maintenant</button></div>` : ""}
+    ${actions.length ? actions.map(a => `
+      <article class="card ${a.late ? "hero" : ""}">
+        <span class="badge ${a.late ? "bad" : "warn"}">${a.late ? "En retard" : fmtDate(a.date)}</span>
+        <h3>${esc(a.title)}</h3><p class="muted">${esc(a.detail)}</p>
+        ${a.kind === "task" ? `<button class="btn primary" data-action="done-task" data-key="${esc(a.key)}">C'est fait ✓</button>` : ""}
+        ${a.kind === "curator" ? `<button class="btn" data-action="goto" data-screen="playlists">Ouvrir Playlists</button>` : ""}
+        ${a.kind === "content" ? `<button class="btn" data-action="goto" data-screen="content">Ouvrir Contenu</button>` : ""}
+      </article>`).join("")
+    : `<div class="empty">Aucune échéance urgente. Ajoute une date de sortie à un titre pour générer son calendrier J-28 → J+28.</div>`}
+    ${top ? `<article class="card hero">
+      <div class="row between"><div><span class="badge">Titre prioritaire</span>
+      <h3>${esc(top.t.title || "Sans titre")} <span class="muted">— ${esc(top.t.artist)}</span></h3>
+      <p class="muted small">${esc(top.s.verdict)} · ${esc(top.t.status)}${top.t.releaseDate ? " · sortie " + fmtDate(top.t.releaseDate) : ""}</p></div>
+      <div class="score" aria-label="Score ${top.s.total} sur 100">${top.s.total}<small class="muted" style="font-size:16px">/100</small></div></div>
+      <div class="meter"><i style="width:${top.s.total}%"></i></div>
+      <button class="btn primary" data-action="edit-track" data-id="${top.t.id}">Ouvrir ce titre</button>
+    </article>` : ""}
+    <h2>Ouvrir mes plateformes</h2>
+    <div class="grid links">${PLATFORM_LINKS.map(([n, u]) =>
+      `<a class="btn" href="${u}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>
+    <p class="muted small">Règle d'or : aucun faux stream, aucun placement payé garanti, aucun échange d'écoutes. On pousse de vrais signaux : écoutes complètes, saves, ajouts en playlist, partages.</p>`;
+}
+
+/* ---------- Titres ---------- */
+function field(label, name, value, attrs) {
+  return `<label>${esc(label)}<input name="${name}" value="${esc(value ?? "")}" ${attrs || ""}></label>`;
+}
+function selectField(label, name, value, options) {
+  return `<label>${esc(label)}<select name="${name}">${options.map(o =>
+    `<option ${o === value ? "selected" : ""}>${esc(o)}</option>`).join("")}</select></label>`;
+}
+function trackForm(t) {
+  const m = t.scoreManual || {};
+  return `<form class="card" data-form="track" data-id="${t.id}">
+    <h3>${t.title ? "Modifier" : "Nouveau titre"}</h3>
+    ${field("Titre", "title", t.title, "required")}
+    ${field("Artiste", "artist", t.artist)}
+    <div class="grid two">
+      <div>${selectField("Statut", "status", t.status, TRACK_STATUSES)}</div>
+      <div>${field("Date de sortie", "releaseDate", t.releaseDate, 'type="date"')}</div>
+      <div>${field("Genre", "genre", t.genre)}</div>
+      <div>${field("Ambiance", "mood", t.mood)}</div>
+      <div>${field("ISRC", "isrc", t.isrc)}</div>
+      <div>${field("UPC", "upc", t.upc)}</div>
+      <div>${field("Début du refrain (ex. 0:42)", "chorusStart", t.chorusStart)}</div>
+      <div>${field("Artistes comparables", "comparables", t.comparables)}</div>
+    </div>
+    <label>Histoire du titre<textarea name="story">${esc(t.story)}</textarea></label>
+    <h3>Liens</h3>
+    <div class="grid two">
+      ${["hyperfollow|HyperFollow", "spotify|Spotify", "deezer|Deezer", "apple|Apple Music", "youtube|YouTube", "tiktok|TikTok", "instagram|Instagram"]
+        .map(s => { const [n, l] = s.split("|"); return `<div>${field(l, n, t[n], 'type="url" inputmode="url" placeholder="https://…"')}</div>`; }).join("")}
+    </div>
+    <details><summary>Score manuel (0-100, si pas encore de données)</summary>
+      <div class="grid two">
+        ${[["hook", "Accroche /25"], ["intention", "Intention /25"], ["conversion", "Conversion /20"], ["fit", "Adéquation playlist /15"], ["exploit", "Facilité d'exploitation /15"]]
+          .map(([n, l]) => `<div>${field(l, "score_" + n, m[n], 'type="number" min="0" max="100" inputmode="numeric"')}</div>`).join("")}
+      </div><p class="muted small">Dès que des clips testés ou des stats existent, le calcul réel remplace le manuel pour l'accroche, l'intention et la conversion.</p>
+    </details>
+    <div class="row"><button class="btn primary" type="submit">Enregistrer</button>
+    <button class="btn ghost" type="button" data-action="cancel-edit">Annuler</button></div>
+  </form>`;
+}
+function trackCard(t) {
+  const s = scoreOf(t); const cal = C.calendarFor(t);
+  const pitch = C.spotifyPitch(t); const caps = C.socialCaptions(t); const prompts = C.creativePrompts(t);
+  const links = [["HyperFollow", t.hyperfollow], ["Spotify", t.spotify], ["Deezer", t.deezer], ["Apple", t.apple], ["YouTube", t.youtube], ["TikTok", t.tiktok], ["Instagram", t.instagram]].filter(([, u]) => u);
+  return `<article class="card">
+    <div class="row between"><div><h3 style="margin-top:0">${esc(t.title || "Sans titre")}</h3>
+      <p class="muted small">${esc(t.artist)} · ${esc(t.status)}${t.releaseDate ? " · " + fmtDate(t.releaseDate) : " · pas de date"}</p></div>
+      <div class="score">${s.total}<small class="muted" style="font-size:15px">/100</small></div></div>
+    <div class="meter"><i style="width:${s.total}%"></i></div>
+    <p class="small"><span class="badge ${s.total >= 75 ? "ok" : s.total >= 45 ? "warn" : ""}">${esc(s.verdict)}</span></p>
+    <p class="muted small">Accroche ${s.parts.hook} · Intention ${s.parts.intention} · Conversion ${s.parts.conversion} · Adéquation ${s.parts.fit} · Exploitation ${s.parts.exploit}</p>
+    ${links.length ? `<div class="row">${links.map(([n, u]) => `<a class="btn" href="${esc(u)}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>` : ""}
+    ${cal.length ? `<details><summary>Calendrier de sortie et checklist</summary>
+      ${cal.map(task => `<div class="check ${state.tasksDone[task.key] ? "done" : ""}">
+        <input type="checkbox" data-task-key="${esc(task.key)}" ${state.tasksDone[task.key] ? "checked" : ""} aria-label="${esc(task.label)}">
+        <div><div class="check-label"><strong>${task.offset === 0 ? "Jour J" : (task.offset < 0 ? "J" + task.offset : "J+" + task.offset)} · ${esc(task.label)}</strong>
+        <span class="muted small"> — ${fmtDate(task.date)}</span></div>
+        <div class="muted small">${esc(task.detail)}</div></div></div>`).join("")}
+    </details>` : `<p class="muted small">Ajoute une date de sortie pour générer le calendrier J-28 → J+28.</p>`}
+    <details><summary>Textes prêts à copier</summary>
+      <h3>Pitch Spotify (${pitch.length}/500 caractères)</h3><pre class="copy">${esc(pitch)}</pre>
+      <button class="btn" data-action="copy" data-copy-kind="pitch" data-id="${t.id}">Copier le pitch</button>
+      <h3>Brief Deezer / Apple (pour le distributeur)</h3><pre class="copy">${esc(C.distributorBrief(t))}</pre>
+      <button class="btn" data-action="copy" data-copy-kind="brief" data-id="${t.id}">Copier le brief</button>
+      <h3>Message curateur</h3><pre class="copy">${esc(C.curatorMessage(t, null))}</pre>
+      <button class="btn" data-action="copy" data-copy-kind="curator" data-id="${t.id}">Copier le message</button>
+      <h3>Légendes sociales</h3>
+      ${Object.entries(caps).map(([k, v]) => `<pre class="copy">${esc(v)}</pre>
+        <button class="btn" data-action="copy" data-copy-kind="cap-${k}" data-id="${t.id}">Copier (${esc(k)})</button>`).join("")}
+      <h3>Prompts image / animation</h3>
+      <pre class="copy">${esc(prompts.chatgpt)}</pre>
+      <button class="btn" data-action="copy" data-copy-kind="prompt-chatgpt" data-id="${t.id}">Copier prompt ChatGPT</button>
+      <pre class="copy">${esc(prompts.loremotion)}</pre>
+      <button class="btn" data-action="copy" data-copy-kind="prompt-loremotion" data-id="${t.id}">Copier prompt LoreMotion</button>
+    </details>
+    <div class="row" style="margin-top:12px">
+      <button class="btn primary" data-action="edit-track" data-id="${t.id}">Modifier</button>
+      <button class="btn danger" data-action="delete-track" data-id="${t.id}">Supprimer</button>
+    </div>
+  </article>`;
+}
+function renderTracks() {
+  const list = state.tracks.filter(t =>
+    (trackFilter === "Tous" || t.status === trackFilter) &&
+    (t.title + " " + t.artist + " " + t.genre).toLowerCase().includes(trackQuery.toLowerCase()));
+  $("#screen-tracks").innerHTML = `
+    <h1>Titres</h1>
+    <p class="muted">Ton catalogue DistroKid, ses dates, ses pitchs et son calendrier automatique.</p>
+    <label>Rechercher<input id="track-search" type="search" value="${esc(trackQuery)}" placeholder="Titre, artiste, genre…"></label>
+    ${selectField("Filtrer par statut", "track-filter", trackFilter, ["Tous", ...TRACK_STATUSES])}
+    <div class="row" style="margin-top:12px"><button class="btn primary" data-action="new-track">+ Nouveau titre</button></div>
+    ${editingTrack ? trackForm(trackById(editingTrack) || blankTrack({ id: editingTrack })) : ""}
+    ${list.length ? list.map(trackCard).join("") : `<div class="empty">Aucun titre ne correspond.</div>`}`;
+  $("#track-search").addEventListener("input", e => { trackQuery = e.target.value; renderTracks(); const i = $("#track-search"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); });
+  $('select[name="track-filter"]').addEventListener("change", e => { trackFilter = e.target.value; renderTracks(); });
+}
+
+/* ---------- Contenu ---------- */
+function blankContent(patch) {
+  return Object.assign({ id: uid(), trackId: state.tracks[0]?.id || "", title: "", hook: HOOKS[0],
+    platform: "TikTok", date: "", status: "Idée", url: "", views: "", shares: "", saves: "",
+    comments: "", clicks: "", followers: "", retention: "" }, patch || {});
+}
+function contentForm(c) {
+  return `<form class="card" data-form="content" data-id="${c.id}"><h3>${c.title ? "Modifier le clip" : "Nouveau clip"}</h3>
+    <label>Titre concerné<select name="trackId">${state.tracks.map(t =>
+      `<option value="${t.id}" ${t.id === c.trackId ? "selected" : ""}>${esc(t.title || "Sans titre")}</option>`).join("")}</select></label>
+    ${field("Nom / idée du clip", "title", c.title)}
+    <div class="grid two">
+      <div>${selectField("Format d'accroche", "hook", c.hook, HOOKS)}</div>
+      <div>${selectField("Plateforme", "platform", c.platform, CONTENT_PLATFORMS)}</div>
+      <div>${field("Date prévue", "date", c.date, 'type="date"')}</div>
+      <div>${selectField("Statut", "status", c.status, CONTENT_STATUSES)}</div>
+    </div>
+    ${field("URL publiée", "url", c.url, 'type="url" inputmode="url" placeholder="https://…"')}
+    <h3>Résultats</h3>
+    <div class="grid two">
+      ${[["views", "Vues"], ["shares", "Partages"], ["saves", "Enregistrements"], ["comments", "Commentaires"],
+         ["clicks", "Clics / pré-saves"], ["followers", "Abonnés gagnés"], ["retention", "Rétention moyenne %"]]
+        .map(([n, l]) => `<div>${field(l, n, c[n], 'type="number" min="0" inputmode="numeric"')}</div>`).join("")}
+    </div>
+    <div class="row"><button class="btn primary" type="submit">Enregistrer</button>
+    <button class="btn ghost" type="button" data-action="cancel-edit">Annuler</button></div></form>`;
+}
+function renderContent() {
+  const winners = {};
+  for (const t of state.tracks) {
+    const tested = state.contents.filter(c => c.trackId === t.id && C.num(c.views) > 0);
+    if (tested.length) winners[t.id] = tested.reduce((a, b) => C.extractScore(b) > C.extractScore(a) ? b : a).id;
+  }
+  $("#screen-content").innerHTML = `
+    <h1>Contenu</h1>
+    <p class="muted">3 extraits testés par titre : refrain immédiat, phrase-histoire, performance. Le score désigne le gagnant, pas seulement les vues.</p>
+    <div class="row"><button class="btn primary" data-action="new-content">+ Nouveau clip</button>
+    <a class="btn" href="https://www.tiktok.com/" target="_blank" rel="noopener">TikTok</a>
+    <a class="btn" href="https://www.instagram.com/" target="_blank" rel="noopener">Instagram</a>
+    <a class="btn" href="https://studio.youtube.com/" target="_blank" rel="noopener">YouTube Studio</a></div>
+    ${editingContent ? contentForm(state.contents.find(c => c.id === editingContent) || blankContent({ id: editingContent })) : ""}
+    ${state.contents.length ? state.contents.slice().sort((a, b) => String(b.date).localeCompare(String(a.date))).map(c => {
+      const t = trackById(c.trackId); const score = C.extractScore(c);
+      const isWinner = winners[c.trackId] === c.id;
+      return `<article class="card ${isWinner ? "hero" : ""}">
+        <div class="row between"><div><h3 style="margin-top:0">${esc(c.title || c.hook)}</h3>
+        <p class="muted small">${esc(t?.title || "Titre supprimé")} · ${esc(c.hook)} · ${esc(c.platform)} · ${esc(c.status)}${c.date ? " · " + fmtDate(c.date) : ""}</p></div>
+        <div class="score">${score}<small class="muted" style="font-size:15px">/100</small></div></div>
+        ${isWinner ? `<span class="badge ok">★ Extrait gagnant : à décliner</span>` : ""}
+        <p class="muted small">Vues ${esc(c.views || 0)} · Partages ${esc(c.shares || 0)} · Saves ${esc(c.saves || 0)} · Commentaires ${esc(c.comments || 0)} · Clics ${esc(c.clicks || 0)} · Abonnés +${esc(c.followers || 0)}${c.retention ? " · Rétention " + esc(c.retention) + " %" : ""}</p>
+        <div class="row">
+          ${c.url ? `<a class="btn" href="${esc(c.url)}" target="_blank" rel="noopener">Voir le clip</a>` : ""}
+          <button class="btn primary" data-action="edit-content" data-id="${c.id}">Modifier</button>
+          <button class="btn danger" data-action="delete-content" data-id="${c.id}">Supprimer</button>
+        </div></article>`;
+    }).join("") : `<div class="empty">Aucun clip pour l'instant. Crée les 3 extraits tests de ton titre prioritaire.</div>`}`;
+}
+
+/* ---------- Playlists ---------- */
+function blankCurator(patch) {
+  return Object.assign({ id: uid(), kind: "curateur", name: "", playlist: "", platform: "Spotify",
+    genre: "", contact: "", status: "À contacter", sentDate: "", followDate: "", replyDate: "", result: "" }, patch || {});
+}
+function curatorForm(c) {
+  return `<form class="card" data-form="curator" data-id="${c.id}"><h3>${c.name ? "Modifier" : "Nouveau curateur / playlist"}</h3>
+    <div class="grid two">
+      <div>${selectField("Type", "kind", c.kind, ["curateur", "personnelle"])}</div>
+      <div>${selectField("Plateforme", "platform", c.platform, STAT_PLATFORMS)}</div>
+    </div>
+    ${field("Nom du curateur", "name", c.name)}
+    ${field("Nom de la playlist", "playlist", c.playlist)}
+    ${field("Genre / ambiance", "genre", c.genre)}
+    ${field("Contact public ou URL", "contact", c.contact)}
+    ${selectField("Statut", "status", c.status, [...CURATOR_STATUSES, "À créer"])}
+    <div class="grid two">
+      <div>${field("Date d'envoi", "sentDate", c.sentDate, 'type="date"')}</div>
+      <div>${field("Date de relance", "followDate", c.followDate, 'type="date"')}</div>
+      <div>${field("Date de réponse", "replyDate", c.replyDate, 'type="date"')}</div>
+    </div>
+    <label>Résultat / notes<textarea name="result">${esc(c.result)}</textarea></label>
+    <div class="row"><button class="btn primary" type="submit">Enregistrer</button>
+    <button class="btn ghost" type="button" data-action="cancel-edit">Annuler</button></div></form>`;
+}
+function renderPlaylists() {
+  const top = state.tracks.slice().sort((a, b) => scoreOf(b).total - scoreOf(a).total)[0];
+  $("#screen-playlists").innerHTML = `
+    <h1>Playlists</h1>
+    <div class="card"><strong>⚠ Règle de sécurité</strong>
+      <p class="muted">Aucun placement payé garanti, aucun échange de streams, aucun swap. Maximum 5 curateurs ciblés par semaine, une seule relance après 7 jours, puis on arrête.</p></div>
+    <div class="row"><button class="btn primary" data-action="new-curator">+ Curateur / playlist</button></div>
+    ${editingCurator ? curatorForm(state.curators.find(c => c.id === editingCurator) || blankCurator({ id: editingCurator })) : ""}
+    ${state.curators.map(c => `<article class="card">
+      <div class="row between"><h3 style="margin-top:0">${esc(c.playlist || c.name || "Sans nom")}</h3>
+      <span class="badge ${c.status === "Ajouté" ? "ok" : c.status === "Refusé" ? "bad" : "warn"}">${esc(c.status)}</span></div>
+      <p class="muted small">${c.kind === "personnelle" ? "Ma playlist" : "Curateur : " + esc(c.name || "—")} · ${esc(c.platform)}${c.genre ? " · " + esc(c.genre) : ""}</p>
+      ${c.contact ? `<p class="small">Contact : ${/^https?:/.test(c.contact) ? `<a href="${esc(c.contact)}" target="_blank" rel="noopener">${esc(c.contact)}</a>` : esc(c.contact)}</p>` : ""}
+      <p class="muted small">${c.sentDate ? "Envoyé " + fmtDate(c.sentDate) + " · " : ""}${c.followDate ? "Relance " + fmtDate(c.followDate) + " · " : ""}${c.replyDate ? "Réponse " + fmtDate(c.replyDate) : ""}</p>
+      ${c.result ? `<p class="small">${esc(c.result)}</p>` : ""}
+      <div class="row">
+        ${top && c.kind !== "personnelle" ? `<button class="btn" data-action="copy-curator" data-id="${c.id}">Copier le message pour « ${esc(top.title)} »</button>` : ""}
+        <button class="btn primary" data-action="edit-curator" data-id="${c.id}">Modifier</button>
+        <button class="btn danger" data-action="delete-curator" data-id="${c.id}">Supprimer</button>
+      </div></article>`).join("") || `<div class="empty">Aucune playlist suivie.</div>`}`;
+}
+
+/* ---------- Stats ---------- */
+function blankStat(patch) {
+  return Object.assign({ id: uid(), trackId: statsTrackId || state.tracks[0]?.id || "", platform: "Spotify",
+    date: todayISO(), streams: "", listeners: "", saves: "", playlistAdds: "", followers: "", shares: "", completion: "" }, patch || {});
+}
+function statForm(s) {
+  return `<form class="card" data-form="stat" data-id="${s.id}"><h3>Relevé de statistiques</h3>
+    <label>Titre<select name="trackId">${state.tracks.map(t =>
+      `<option value="${t.id}" ${t.id === s.trackId ? "selected" : ""}>${esc(t.title || "Sans titre")}</option>`).join("")}</select></label>
+    <div class="grid two">
+      <div>${selectField("Plateforme", "platform", s.platform, STAT_PLATFORMS)}</div>
+      <div>${field("Date du relevé", "date", s.date, 'type="date"')}</div>
+      ${[["streams", "Écoutes"], ["listeners", "Auditeurs"], ["saves", "Saves"], ["playlistAdds", "Ajouts playlist"],
+         ["followers", "Abonnés gagnés"], ["shares", "Partages"], ["completion", "Complétion %"]]
+        .map(([n, l]) => `<div>${field(l, n, s[n], 'type="number" min="0" inputmode="numeric"')}</div>`).join("")}
+    </div>
+    <div class="row"><button class="btn primary" type="submit">Enregistrer</button>
+    <button class="btn ghost" type="button" data-action="cancel-edit">Annuler</button></div></form>`;
+}
+function renderStats() {
+  if (!statsTrackId && state.tracks[0]) statsTrackId = state.tracks[0].id;
+  const t = trackById(statsTrackId);
+  const mine = state.stats.filter(s => s.trackId === statsTrackId).sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const latestByTrack = state.tracks.map(tr => state.stats.filter(s => s.trackId === tr.id)
+    .sort((a, b) => String(b.date).localeCompare(String(a.date)))[0]).filter(Boolean);
+  const medStreams = C.median(latestByTrack.map(s => C.num(s.streams)));
+  const medSaveRate = C.median(latestByTrack.filter(s => C.num(s.listeners) > 0).map(s => C.num(s.saves) / C.num(s.listeners)));
+  const maxStreams = Math.max(1, ...mine.map(s => C.num(s.streams)));
+  const ranked = state.tracks.map(tr => ({ tr, s: scoreOf(tr) })).sort((a, b) => b.s.total - a.s.total);
+  $("#screen-stats").innerHTML = `
+    <h1>Stats</h1>
+    <p class="muted">Un relevé par semaine suffit : Spotify for Artists, Deezer, Apple, YouTube. Le score compare chaque titre à la médiane de ton catalogue.</p>
+    <label>Titre à analyser<select id="stats-track">${state.tracks.map(tr =>
+      `<option value="${tr.id}" ${tr.id === statsTrackId ? "selected" : ""}>${esc(tr.title || "Sans titre")}</option>`).join("")}</select></label>
+    <div class="row" style="margin-top:12px"><button class="btn primary" data-action="new-stat">+ Ajouter un relevé</button></div>
+    ${editingStat ? statForm(state.stats.find(s => s.id === editingStat) || blankStat({ id: editingStat })) : ""}
+    ${t ? `<article class="card hero"><div class="row between">
+      <div><h3 style="margin-top:0">${esc(t.title)}</h3><p class="muted small">${esc(scoreOf(t).verdict)}</p></div>
+      <div class="score">${scoreOf(t).total}<small class="muted" style="font-size:15px">/100</small></div></div>
+      <div class="meter"><i style="width:${scoreOf(t).total}%"></i></div>
+      <p class="muted small">Accroche ${scoreOf(t).parts.hook}/100 ×25 · Intention ${scoreOf(t).parts.intention}/100 ×25 · Conversion ${scoreOf(t).parts.conversion}/100 ×20 · Adéquation ${scoreOf(t).parts.fit}/100 ×15 · Exploitation ${scoreOf(t).parts.exploit}/100 ×15</p>
+      <p class="small">Médiane catalogue : ${Math.round(medStreams)} écoutes · taux de saves médian ${(medSaveRate * 100).toFixed(1)} % des auditeurs.</p>
+      ${mine.length ? `<div class="chart" role="img" aria-label="Évolution des écoutes">
+        ${mine.map(s => `<div class="bar"><span>${C.num(s.streams)}</span>
+          <i style="height:${Math.max(4, C.num(s.streams) / maxStreams * 84)}px"></i>
+          <span>${esc(String(s.date).slice(5))}<br>${esc(s.platform)}</span></div>`).join("")}</div>
+      <div class="table-wrap"><table><thead><tr><th>Date</th><th>Plateforme</th><th>Écoutes</th><th>Auditeurs</th><th>Saves</th><th>Playlists</th><th></th></tr></thead>
+      <tbody>${mine.slice().reverse().map(s => `<tr><td>${esc(s.date)}</td><td>${esc(s.platform)}</td><td>${esc(s.streams || 0)}</td>
+        <td>${esc(s.listeners || 0)}</td><td>${esc(s.saves || 0)}</td><td>${esc(s.playlistAdds || 0)}</td>
+        <td><button class="btn ghost" data-action="edit-stat" data-id="${s.id}">✎</button>
+        <button class="btn ghost" data-action="delete-stat" data-id="${s.id}">✕</button></td></tr>`).join("")}</tbody></table></div>`
+      : `<p class="muted">Aucun relevé pour ce titre. Ajoute les chiffres de Spotify for Artists pour activer le score réel.</p>`}
+    </article>` : ""}
+    <h2>Classement du catalogue</h2>
+    ${ranked.map(({ tr, s }, i) => `<article class="card"><div class="row between">
+      <div><strong>${i + 1}. ${esc(tr.title || "Sans titre")}</strong>
+      <p class="muted small">${esc(s.verdict)}${s.hasStats ? "" : " · pas encore de stats"}${s.tested ? " · " + s.tested + " extrait(s) testé(s)" : ""}</p></div>
+      <div class="score" style="font-size:30px">${s.total}</div></div></article>`).join("")}
+    <div class="card"><h3 style="margin-top:0">Recommandation</h3><p class="muted">
+      ${ranked[0] && ranked[0].s.total >= 75 ? `Pousse « ${esc(ranked[0].tr.title)} » pendant 14 jours : décline l'extrait gagnant, 5 curateurs ciblés, mise à jour des playlists.`
+        : ranked[0] ? `« ${esc(ranked[0].tr.title)} » est ton meilleur candidat actuel. Teste ses 3 extraits, ajoute un relevé de stats, puis décide avec le score.`
+        : "Ajoute un titre pour commencer."}</p></div>`;
+  $("#stats-track").addEventListener("change", e => { statsTrackId = e.target.value; renderStats(); });
+}
+
+/* ---------- Import / Sauvegarde / Supabase ---------- */
+const supabaseConfigured = () => !!(CFG.supabaseUrl && CFG.supabasePublishableKey);
+function session() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch (e) { return null; } }
+function renderBackup() {
+  const ses = session();
+  $("#screen-backup").innerHTML = `
+    <h1>Import / Sauvegarde</h1>
+    <p class="muted">Dernière sauvegarde : ${state.lastBackup ? new Date(state.lastBackup).toLocaleString("fr-FR") : "jamais"}. Exporte une fois par semaine.</p>
+    <article class="card"><h3 style="margin-top:0">Exporter</h3><div class="grid two">
+      <button class="btn primary" data-action="export-json">Sauvegarde complète JSON</button>
+      <button class="btn" data-action="export-tracks-csv">Titres en CSV</button>
+      <button class="btn" data-action="export-stats-csv">Stats en CSV</button>
+      <button class="btn" data-action="export-ics">Calendrier .ics</button>
+    </div></article>
+    <article class="card"><h3 style="margin-top:0">Importer</h3>
+      <p class="muted small">CSV titres : colonnes title,artist,status,releaseDate,genre,mood,story,comparables,isrc,upc,chorusStart,hyperfollow,spotify,deezer,apple,youtube,tiktok,instagram.<br>
+      CSV stats : trackTitle,platform,date,streams,listeners,saves,playlistAdds,followers,shares,completion.</p>
+      <label>Type d'import<select id="import-kind">
+        <option value="tracks">Titres CSV</option><option value="stats">Stats CSV</option><option value="json">Restaurer un JSON</option>
+      </select></label>
+      <label>Fichier<input id="import-file" type="file" accept=".csv,.json,text/csv,application/json"></label>
+      <div id="import-preview">${pendingImport ? pendingImport.html : ""}</div>
+    </article>
+    <article class="card"><h3 style="margin-top:0">Synchronisation Supabase (optionnelle)</h3>
+    ${supabaseConfigured() ? `
+      <p class="muted small">État : ${ses ? "connecté (" + esc(ses.email || "") + ")" : "non connecté"}. Tes données restent aussi en local.</p>
+      ${ses ? `<div class="row"><button class="btn primary" data-action="sync-push">Envoyer vers Supabase</button>
+        <button class="btn" data-action="sync-pull">Récupérer depuis Supabase</button>
+        <button class="btn ghost" data-action="sync-logout">Se déconnecter</button></div>`
+      : `<form data-form="login">
+          ${field("E-mail", "email", "", 'type="email" autocomplete="email" required')}
+          ${field("Mot de passe Supabase", "password", "", 'type="password" autocomplete="current-password"')}
+          <div class="row"><button class="btn primary" type="submit">Se connecter</button>
+          <button class="btn" type="button" data-action="magic-link">Recevoir un lien magique</button></div>
+          <p class="muted small">Uniquement le mot de passe de ton compte Supabase de cette application — jamais ceux de DistroKid ou Spotify.</p>
+        </form>`}
+    ` : `<p class="muted">Non configurée : l'application fonctionne entièrement en local sur ton téléphone.
+      Pour activer la synchronisation, crée un projet Supabase gratuit séparé, exécute <code>supabase/schema.sql</code>,
+      puis renseigne <code>config.js</code> (voir DEPLOIEMENT.md).</p>`}
+    </article>
+    <article class="card"><h3 style="margin-top:0">Zone sensible</h3>
+      <button class="btn danger" data-action="reset-all">Réinitialiser toutes les données locales</button></article>`;
+  $("#import-file").addEventListener("change", onImportFile);
+}
+async function onImportFile(e) {
+  const file = e.target.files[0]; if (!file) return;
+  const kind = $("#import-kind").value; const text = await file.text();
+  try {
+    if (kind === "json") {
+      const data = JSON.parse(text);
+      if (!data || !Array.isArray(data.tracks)) throw new Error("JSON invalide : aucun tableau tracks.");
+      pendingImport = { kind, data, html: `<p><span class="badge warn">Prévisualisation</span>
+        ${data.tracks.length} titre(s), ${(data.contents || []).length} clip(s), ${(data.stats || []).length} relevé(s).
+        La restauration remplacera les données locales actuelles.</p>
+        <button class="btn primary" data-action="confirm-import">Confirmer la restauration</button>` };
+    } else {
+      const { headers, records } = C.parseCSV(text);
+      if (!records.length) throw new Error("CSV vide ou sans lignes de données.");
+      const required = kind === "tracks" ? "title" : "trackTitle";
+      if (!headers.includes(required)) throw new Error("Colonne obligatoire manquante : " + required);
+      pendingImport = { kind, records, html: `<p><span class="badge warn">Prévisualisation</span>
+        ${records.length} ligne(s), colonnes : ${esc(headers.join(", "))}. Les doublons seront ignorés.</p>
+        <pre class="copy">${esc(JSON.stringify(records.slice(0, 3), null, 1))}</pre>
+        <button class="btn primary" data-action="confirm-import">Confirmer l'import</button>` };
+    }
+  } catch (err) { pendingImport = null; toast("Import impossible : " + err.message); }
+  renderBackup();
+}
+function confirmImport() {
+  if (!pendingImport) return;
+  let added = 0, skipped = 0;
+  if (pendingImport.kind === "json") {
+    state = Object.assign(seedState(), pendingImport.data);
+    state.tasksDone = state.tasksDone || {}; added = state.tracks.length;
+  } else if (pendingImport.kind === "tracks") {
+    for (const r of pendingImport.records) {
+      if (!r.title) { skipped++; continue; }
+      const dup = state.tracks.some(t => t.title.toLowerCase() === r.title.toLowerCase() &&
+        (t.artist || "").toLowerCase() === (r.artist || "").toLowerCase());
+      if (dup) { skipped++; continue; }
+      state.tracks.push(blankTrack(Object.assign({}, r, { id: uid() }))); added++;
+    }
+  } else {
+    for (const r of pendingImport.records) {
+      let t = state.tracks.find(x => x.title.toLowerCase() === String(r.trackTitle || "").toLowerCase());
+      if (!t) { t = blankTrack({ title: r.trackTitle || "Sans titre" }); state.tracks.push(t); }
+      const dup = state.stats.some(s => s.trackId === t.id && s.platform === (r.platform || "Spotify") && s.date === r.date);
+      if (dup) { skipped++; continue; }
+      state.stats.push(blankStat(Object.assign({}, r, { id: uid(), trackId: t.id }))); added++;
+    }
+  }
+  pendingImport = null; save(); renderBackup();
+  toast(`Import terminé : ${added} ajouté(s), ${skipped} doublon(s) ignoré(s).`);
+}
+async function supabaseFetch(path, options) {
+  const ses = session();
+  const res = await fetch(CFG.supabaseUrl.replace(/\/$/, "") + path, Object.assign({}, options, {
+    headers: Object.assign({ "apikey": CFG.supabasePublishableKey, "Content-Type": "application/json" },
+      ses ? { "Authorization": "Bearer " + ses.access_token } : {}, (options && options.headers) || {})
+  }));
+  if (!res.ok) throw new Error("Supabase " + res.status + " : " + (await res.text()).slice(0, 180));
+  return res.status === 204 ? null : res.json();
+}
+async function syncPush() {
+  const ses = session(); if (!ses) return toast("Connecte-toi d'abord.");
+  await supabaseFetch("/rest/v1/app_state", { method: "POST",
+    headers: { "Prefer": "resolution=merge-duplicates" },
+    body: JSON.stringify({ owner_id: ses.user.id, data: state, updated_at: new Date().toISOString() }) });
+  toast("Données envoyées vers Supabase ✓");
+}
+async function syncPull() {
+  const ses = session(); if (!ses) return toast("Connecte-toi d'abord.");
+  const rows = await supabaseFetch("/rest/v1/app_state?select=data,updated_at&owner_id=eq." + ses.user.id);
+  if (!rows.length) return toast("Aucune donnée Supabase pour ce compte.");
+  if (!confirm("Remplacer les données locales par celles de Supabase (" + rows[0].updated_at + ") ?")) return;
+  state = Object.assign(seedState(), rows[0].data); save(); renderBackup(); toast("Données récupérées ✓");
+}
+
+/* ---------- Actions globales ---------- */
+document.addEventListener("click", async e => {
+  const btn = e.target.closest("[data-action]"); if (!btn) return;
+  const a = btn.dataset.action, id = btn.dataset.id;
+  try {
+    if (a === "goto") showScreen(btn.dataset.screen);
+    else if (a === "goto-backup") showScreen("backup");
+    else if (a === "done-task") { state.tasksDone[btn.dataset.key] = true; save(); renderToday(); toast("Action terminée ✓"); }
+    else if (a === "new-track") { const t = blankTrack(); state.tracks.unshift(t); editingTrack = t.id; save(); renderTracks(); }
+    else if (a === "edit-track") { editingTrack = id; showScreen("tracks"); }
+    else if (a === "delete-track") { if (confirm("Supprimer ce titre et ses clips/stats ?")) {
+      state.tracks = state.tracks.filter(t => t.id !== id);
+      state.contents = state.contents.filter(c => c.trackId !== id);
+      state.stats = state.stats.filter(s => s.trackId !== id); save(); renderTracks(); } }
+    else if (a === "new-content") { const c = blankContent(); state.contents.unshift(c); editingContent = c.id; save(); renderContent(); }
+    else if (a === "edit-content") { editingContent = id; renderContent(); }
+    else if (a === "delete-content") { if (confirm("Supprimer ce clip ?")) { state.contents = state.contents.filter(c => c.id !== id); save(); renderContent(); } }
+    else if (a === "new-curator") { const c = blankCurator(); state.curators.unshift(c); editingCurator = c.id; save(); renderPlaylists(); }
+    else if (a === "edit-curator") { editingCurator = id; renderPlaylists(); }
+    else if (a === "delete-curator") { if (confirm("Supprimer cette entrée ?")) { state.curators = state.curators.filter(c => c.id !== id); save(); renderPlaylists(); } }
+    else if (a === "new-stat") { const s = blankStat(); state.stats.unshift(s); editingStat = s.id; save(); renderStats(); }
+    else if (a === "edit-stat") { editingStat = id; renderStats(); }
+    else if (a === "delete-stat") { if (confirm("Supprimer ce relevé ?")) { state.stats = state.stats.filter(s => s.id !== id); save(); renderStats(); } }
+    else if (a === "cancel-edit") { editingTrack = editingContent = editingCurator = editingStat = null;
+      showScreen(document.querySelector(".bottom-nav button.active").dataset.screen); }
+    else if (a === "copy") {
+      const t = trackById(id); const kind = btn.dataset.copyKind;
+      const caps = C.socialCaptions(t), prompts = C.creativePrompts(t);
+      const text = kind === "pitch" ? C.spotifyPitch(t) : kind === "brief" ? C.distributorBrief(t)
+        : kind === "curator" ? C.curatorMessage(t, null)
+        : kind.startsWith("cap-") ? caps[kind.slice(4)]
+        : kind === "prompt-chatgpt" ? prompts.chatgpt : prompts.loremotion;
+      copyText(text, "Texte");
+    }
+    else if (a === "copy-curator") {
+      const top = state.tracks.slice().sort((x, y) => scoreOf(y).total - scoreOf(x).total)[0];
+      copyText(C.curatorMessage(top, state.curators.find(c => c.id === id)), "Message");
+    }
+    else if (a === "export-json") { state.lastBackup = new Date().toISOString(); save();
+      download("karma-music-boost-sauvegarde.json", JSON.stringify(state, null, 2), "application/json"); renderBackup(); toast("Sauvegarde exportée ✓"); }
+    else if (a === "export-tracks-csv") {
+      const headers = ["title", "artist", "status", "releaseDate", "genre", "mood", "story", "comparables", "isrc", "upc", "chorusStart", "hyperfollow", "spotify", "deezer", "apple", "youtube", "tiktok", "instagram"];
+      download("titres.csv", C.toCSV(headers, state.tracks), "text/csv;charset=utf-8"); }
+    else if (a === "export-stats-csv") {
+      const headers = ["trackTitle", "platform", "date", "streams", "listeners", "saves", "playlistAdds", "followers", "shares", "completion"];
+      download("stats.csv", C.toCSV(headers, state.stats.map(s => Object.assign({ trackTitle: trackById(s.trackId)?.title || "" }, s))), "text/csv;charset=utf-8"); }
+    else if (a === "export-ics") download("karma-music-boost-calendrier.ics", C.buildICS(allTasks()), "text/calendar;charset=utf-8");
+    else if (a === "confirm-import") confirmImport();
+    else if (a === "reset-all") { if (confirm("Tout effacer et repartir des 2 titres de départ ?")) {
+      state = seedState(); save(); showScreen("today"); toast("Données réinitialisées."); } }
+    else if (a === "magic-link") {
+      const email = document.querySelector('[data-form="login"] [name="email"]').value.trim();
+      if (!email) return toast("Saisis ton e-mail d'abord.");
+      await supabaseFetch("/auth/v1/otp", { method: "POST", body: JSON.stringify({ email, create_user: true }) });
+      toast("Lien magique envoyé à " + email);
+    }
+    else if (a === "sync-push") await syncPush();
+    else if (a === "sync-pull") await syncPull();
+    else if (a === "sync-logout") { localStorage.removeItem(SESSION_KEY); updateSyncState(); renderBackup(); }
+  } catch (err) { toast("Erreur : " + err.message); }
+});
+document.addEventListener("change", e => {
+  const key = e.target.dataset && e.target.dataset.taskKey;
+  if (key) { state.tasksDone[key] = e.target.checked; save(); renderTracks(); }
+});
+document.addEventListener("submit", async e => {
+  const form = e.target.closest("[data-form]"); if (!form) return;
+  e.preventDefault();
+  const data = Object.fromEntries(new FormData(form).entries());
+  const kind = form.dataset.form, id = form.dataset.id;
+  try {
+    if (kind === "track") {
+      const t = trackById(id); if (!t) return;
+      const manual = {};
+      for (const k of ["hook", "intention", "conversion", "fit", "exploit"]) { manual[k] = data["score_" + k] ?? ""; delete data["score_" + k]; }
+      Object.assign(t, data, { scoreManual: manual }); editingTrack = null; save(); renderTracks(); toast("Titre enregistré ✓");
+    } else if (kind === "content") {
+      Object.assign(state.contents.find(c => c.id === id), data); editingContent = null; save(); renderContent(); toast("Clip enregistré ✓");
+    } else if (kind === "curator") {
+      Object.assign(state.curators.find(c => c.id === id), data); editingCurator = null; save(); renderPlaylists(); toast("Entrée enregistrée ✓");
+    } else if (kind === "stat") {
+      Object.assign(state.stats.find(s => s.id === id), data); editingStat = null; statsTrackId = data.trackId; save(); renderStats(); toast("Relevé enregistré ✓");
+    } else if (kind === "login") {
+      const res = await supabaseFetch("/auth/v1/token?grant_type=password", { method: "POST",
+        body: JSON.stringify({ email: data.email, password: data.password }) });
+      localStorage.setItem(SESSION_KEY, JSON.stringify({ access_token: res.access_token, user: res.user, email: data.email }));
+      updateSyncState(); renderBackup(); toast("Connecté à Supabase ✓");
+    }
+  } catch (err) { toast("Erreur : " + err.message); }
+});
+function updateSyncState() {
+  $("#sync-state").textContent = !supabaseConfigured() ? "Mode local — données sur ton téléphone"
+    : session() ? "Supabase connecté" : "Supabase configuré — non connecté";
+}
+save(); updateSyncState(); showScreen("today");
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => {});

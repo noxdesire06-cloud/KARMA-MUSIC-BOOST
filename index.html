@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14092b">
+<meta name="description" content="KARMA Music Boost — piloter ses sorties DistroKid, pitchs, clips, playlists et statistiques. Gratuit, sans faux streams.">
+<title>KARMA Music Boost</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo" aria-hidden="true">K</span>
+    <div><strong>KARMA Music Boost</strong><small id="sync-state">Mode local</small></div>
+  </div>
+  <button class="icon-btn" id="open-backup" aria-label="Import et sauvegarde">⇅</button>
+</header>
+
+<main id="app" tabindex="-1">
+  <section class="screen" id="screen-today" aria-label="Aujourd'hui"></section>
+  <section class="screen" id="screen-tracks" aria-label="Titres" hidden></section>
+  <section class="screen" id="screen-content" aria-label="Contenu" hidden></section>
+  <section class="screen" id="screen-playlists" aria-label="Playlists" hidden></section>
+  <section class="screen" id="screen-stats" aria-label="Statistiques" hidden></section>
+  <section class="screen" id="screen-backup" aria-label="Import et sauvegarde" hidden></section>
+</main>
+
+<nav class="bottom-nav" aria-label="Navigation principale">
+  <button data-screen="today" class="active"><span aria-hidden="true">◉</span>Aujourd'hui</button>
+  <button data-screen="tracks"><span aria-hidden="true">♪</span>Titres</button>
+  <button data-screen="content"><span aria-hidden="true">▶</span>Contenu</button>
+  <button data-screen="playlists"><span aria-hidden="true">☰</span>Playlists</button>
+  <button data-screen="stats"><span aria-hidden="true">▥</span>Stats</button>
+</nav>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script src="config.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
