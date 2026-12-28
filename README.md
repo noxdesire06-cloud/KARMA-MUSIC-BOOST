@@ -38,3 +38,5 @@ python3 -m unittest discover -s tests -v
 - `manifest.webmanifest`, `sw.js`, `icons/` — PWA installable Android
 - `supabase/schema.sql` — schéma + RLS
 - `.github/workflows/deploy.yml` — tests puis déploiement GitHub Pages
+
+V5 Méthode des pros : statistiques, pack parfait, objectifs par palier.
