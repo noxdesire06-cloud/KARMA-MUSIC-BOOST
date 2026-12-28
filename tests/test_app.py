@@ -50,11 +50,21 @@ class TestFiles(unittest.TestCase):
         self.assertNotRegex(html, r'(?:src|href)="/')
         self.assertIn('name="viewport"', html)
 
-    def test_five_screens_and_backup(self):
+    def test_six_screens_and_backup(self):
         html = read("index.html")
-        for screen in ["today", "tracks", "content", "playlists", "stats", "backup"]:
+        for screen in ["today", "tracks", "content", "playlists", "stats", "pilotage", "backup"]:
             self.assertIn(f'id="screen-{screen}"', html)
-        self.assertEqual(html.count("data-screen="), 5)
+        self.assertEqual(html.count("data-screen="), 6)
+
+    def test_v2_marker_and_cache_bump(self):
+        self.assertIn("V2", read("index.html"))
+        self.assertIn("version-badge", read("index.html"))
+        self.assertIn("Pilotage", read("index.html"))
+        self.assertIn('CACHE = "karma-music-boost-v2"', read("sw.js"))
+        app = read("app.js")
+        for token in ["renderPilotage", "healthScore", "nextBestAction", "recommendations",
+                      "hookLab", "plan28", "regen-hooks", "copy-hook", "start-plan"]:
+            self.assertIn(token, app)
 
     def test_official_platform_links(self):
         app = read("app.js")
@@ -74,7 +84,7 @@ class TestFiles(unittest.TestCase):
     def test_no_secrets_and_publishable_config(self):
         config = read("config.js")
         self.assertIn('supabaseUrl: "https://gipobfvsjxhenduyixxx.supabase.co"', config)
-        self.assertRegex(config, r'supabasePublishableKey: "sb_publishable_[^"]+"')
+        self.assertRegex(config, r'supabasePublishableKey: "sb_publishable_[A-Za-z0-9_-]+"')
         for rel in ["app.js", "core.js", "config.js", "index.html"]:
             content = read(rel)
             self.assertNotRegex(content, r"sb_secret_|service_role\s*[:=]\s*[\"']|eyJ[A-Za-z0-9_-]{20,}", rel)
@@ -177,6 +187,112 @@ class TestCoreLogic(unittest.TestCase):
         self.assertLessEqual(r["len"], 500)
         self.assertTrue(r["brief"] and r["curator"] and r["prompts"])
         self.assertEqual(r["caps"], 3)
+
+    def test_v2_health_diagnostics_next_action(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const empty = {tracks:[{id:'t1', title:'ENJOY YOUR LIFE', artist:'Eric James', status:'À préparer', scoreManual:{}}],
+            contents:[], stats:[], curators:[], tasksDone:{}};
+          const h0 = C.healthScore(empty, '2026-12-28');
+          const d0 = C.diagnostics(empty, '2026-12-28');
+          const nba0 = C.nextBestAction(empty, '2026-12-28');
+          const full = {tracks:[{id:'t1', title:'X', artist:'Eric James', status:'Sorti (catalogue)',
+              genre:'Funk', mood:'joyeuse', story:'histoire', comparables:'A', chorusStart:'0:42',
+              hyperfollow:'https://h', spotify:'https://s', deezer:'https://d', apple:'https://a', youtube:'https://y', scoreManual:{}}],
+            contents:[1,2,3].map(i=>({id:'c'+i, trackId:'t1', title:'Clip '+i, hook:'Refrain immédiat',
+              platform:'TikTok', views:5000*i, shares:100*i, saves:80*i, comments:20*i, clicks:150*i, followers:30*i, retention:60})),
+            stats:[{trackId:'t1', date:'2026-12-27', streams:9000, listeners:3000, saves:450, playlistAdds:200, completion:70}],
+            curators:[1,2,3,4,5].map(i=>({id:'u'+i, kind:'curateur', name:'C'+i, status:'Envoyé'})),
+            tasksDone:{}};
+          const h1 = C.healthScore(full, '2026-12-28');
+          const late = {tracks:[{id:'t2', title:'Y', status:'À préparer', releaseDate:'2027-01-02', scoreManual:{}}],
+            contents:[], stats:[], curators:[], tasksDone:{}};
+          const dLate = C.diagnostics(late, '2026-12-28');
+          console.log(JSON.stringify({h0:h0.total, parts:h0.parts.length, maxSum:h0.parts.reduce((s,p)=>s+p.max,0),
+            diagTitles:d0.map(d=>d.title), nba:nba0.title, h1:h1.total,
+            latePitch:dLate.some(d=>d.title.includes('Pitch'))}));
+        """)
+        self.assertEqual(r["parts"], 5)
+        self.assertEqual(r["maxSum"], 100)
+        self.assertLess(r["h0"], 30)
+        self.assertGreaterEqual(r["h1"], 90)
+        self.assertTrue(any("Liens absents" in t for t in r["diagTitles"]))
+        self.assertTrue(any("Aucun clip testé" in t for t in r["diagTitles"]))
+        self.assertTrue(r["nba"])
+        self.assertTrue(r["latePitch"])
+
+    def test_v2_recommendations_and_missing_data(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const bare = {tracks:[{id:'t1', title:'X', status:'À préparer', scoreManual:{}}],
+            contents:[], stats:[], curators:[], tasksDone:{}};
+          const r0 = C.recommendations(bare, '2026-12-28');
+          const rich = {tracks:[
+              {id:'t1', title:'Fort', status:'Sorti (catalogue)', genre:'Funk', mood:'joyeuse', story:'h',
+               comparables:'A', chorusStart:'0:42', hyperfollow:'https://h', spotify:'https://s', youtube:'https://y', scoreManual:{}},
+              {id:'t2', title:'Faible', status:'Sorti (catalogue)', scoreManual:{}}],
+            contents:[
+              {id:'c1', trackId:'t1', title:'Gagnant', hook:'Refrain immédiat', platform:'TikTok', views:10000, shares:400, saves:300, comments:100, clicks:600, followers:90, retention:75},
+              {id:'c2', trackId:'t1', title:'Plat', hook:'Performance', platform:'TikTok', views:8000, shares:5, saves:2, comments:1, clicks:3, followers:0, retention:15},
+              {id:'c3', trackId:'t2', title:'Faible clip', hook:'Performance', platform:'TikTok', views:2000, shares:2, saves:1, comments:0, clicks:1, followers:0, retention:10}],
+            stats:[{trackId:'t1', date:'2026-12-27', streams:9000, listeners:3000, saves:450, playlistAdds:200, completion:70},
+                   {trackId:'t2', date:'2026-12-27', streams:100, listeners:90, saves:1, playlistAdds:0, completion:20}],
+            curators:[], tasksDone:{}};
+          const r1 = C.recommendations(rich, '2026-12-28');
+          console.log(JSON.stringify({missing:r0.missingData.length, enough0:r0.enoughData, winner0:r0.winner,
+            push:r1.push.title, winner:r1.winner.title, redo:r1.redo.length, stop:r1.stop, enough1:r1.enoughData}));
+        """)
+        self.assertGreaterEqual(r["missing"], 2)
+        self.assertFalse(r["enough0"])
+        self.assertIsNone(r["winner0"])
+        self.assertEqual(r["push"], "Fort")
+        self.assertEqual(r["winner"], "Gagnant")
+        self.assertGreaterEqual(r["redo"], 1)
+        self.assertTrue(any("Arrêter" in s or "réserve" in s for s in r["stop"]))
+        self.assertTrue(r["enough1"])
+
+    def test_v2_hook_lab_regenerates(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const track = {title:'ENJOY YOUR LIFE', artist:'Eric James', genre:'Funk / rap',
+            mood:'joyeuse', story:'Un bourdon maladroit qui apprend à profiter de la vie'};
+          const a = C.hookLab(track, 0), b = C.hookLab(track, 1), c = C.hookLab(track, 0);
+          console.log(JSON.stringify({n:a.length, types:a.map(h=>h.type),
+            mentionsTitle:a.some(h=>h.text.includes('ENJOY YOUR LIFE')),
+            mentionsStory:a.some(h=>h.text.includes('bourdon')),
+            regenerated: JSON.stringify(a) !== JSON.stringify(b),
+            deterministic: JSON.stringify(a) === JSON.stringify(c),
+            allText: a.every(h=>h.text.length > 15)}));
+        """)
+        self.assertEqual(r["n"], 6)
+        for t in ["Question", "Erreur", "Résultat d'abord", "Nombre précis", "Désaccord"]:
+            self.assertIn(t, r["types"])
+        self.assertTrue(r["mentionsTitle"] and r["mentionsStory"])
+        self.assertTrue(r["regenerated"] and r["deterministic"] and r["allText"])
+
+    def test_v2_plan28_dated_from_real_state(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const track = {id:'t1', title:'X', status:'À préparer', scoreManual:{}};
+          const state = {tracks:[track], contents:[], stats:[], curators:[], tasksDone:{}};
+          const plan = C.plan28(state, track, '2026-12-28');
+          const withLinks = Object.assign({}, track, {hyperfollow:'https://h', spotify:'https://s',
+            deezer:'https://d', apple:'https://a', youtube:'https://y'});
+          const plan2 = C.plan28(state, withLinks, '2026-12-28');
+          console.log(JSON.stringify({n:plan.length, offsets:plan.map(s=>s.offset),
+            first:plan[0].date, last:plan[plan.length-1].date,
+            firstLabel:plan[0].label, firstLabel2:plan2[0].label,
+            keysUnique:new Set(plan.map(s=>s.key)).size === plan.length,
+            empty:C.plan28(state, null, '2026-12-28').length}));
+        """)
+        self.assertEqual(r["offsets"][0], 0)
+        self.assertEqual(r["offsets"][-1], 28)
+        self.assertEqual(r["first"], "2026-12-28")
+        self.assertEqual(r["last"], "2027-01-25")
+        self.assertIn("Compléter les liens", r["firstLabel"])
+        self.assertIn("Vérifier les liens", r["firstLabel2"])
+        self.assertTrue(r["keysUnique"])
+        self.assertEqual(r["empty"], 0)
 
 
 if __name__ == "__main__":

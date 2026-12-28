@@ -38,7 +38,7 @@ function blankTrack(patch) {
 }
 function seedState() {
   return {
-    version: 1, lastBackup: "", tasksDone: {},
+    version: 2, lastBackup: "", tasksDone: {}, plan28: null, hookSeed: 0, hookTrackId: "",
     tracks: [
       blankTrack({ title: "J'ai longtemps cru", artist: "S1 PÆRX", status: "Sorti (catalogue)" }),
       blankTrack({ title: "ENJOY YOUR LIFE", artist: "Eric James", status: "À préparer", genre: "Funk / rap", mood: "joyeuse, envie de vivre" })
@@ -63,6 +63,7 @@ function loadState() {
     if (!s || !Array.isArray(s.tracks)) return seedState();
     s.contents = s.contents || []; s.curators = s.curators || []; s.stats = s.stats || [];
     s.tasksDone = s.tasksDone || {}; s.lastBackup = s.lastBackup || "";
+    s.plan28 = s.plan28 || null; s.hookSeed = s.hookSeed || 0; s.hookTrackId = s.hookTrackId || "";
     return s;
   } catch (e) { return seedState(); }
 }
@@ -120,7 +121,7 @@ function priorityActions() {
 function showScreen(name) {
   document.querySelectorAll(".screen").forEach(s => s.hidden = s.id !== "screen-" + name);
   document.querySelectorAll(".bottom-nav button").forEach(b => b.classList.toggle("active", b.dataset.screen === name));
-  ({ today: renderToday, tracks: renderTracks, content: renderContent, playlists: renderPlaylists, stats: renderStats, backup: renderBackup })[name]();
+  ({ today: renderToday, tracks: renderTracks, content: renderContent, playlists: renderPlaylists, stats: renderStats, pilotage: renderPilotage, backup: renderBackup })[name]();
   window.scrollTo({ top: 0 });
 }
 document.querySelectorAll(".bottom-nav button").forEach(b => b.addEventListener("click", () => showScreen(b.dataset.screen)));
@@ -155,6 +156,14 @@ function renderToday() {
       <div class="meter"><i style="width:${top.s.total}%"></i></div>
       <button class="btn primary" data-action="edit-track" data-id="${top.t.id}">Ouvrir ce titre</button>
     </article>` : ""}
+    ${(() => { const h = C.healthScore(state, todayISO()); const nba = C.nextBestAction(state, todayISO()); return `
+    <article class="card hero">
+      <div class="row between"><div><span class="badge">Pilotage V2 · santé ${h.total}/100</span>
+      <h3>Prochaine meilleure action</h3><p class="muted">${esc(nba.title)}</p></div>
+      <div class="score">${h.total}<small class="muted" style="font-size:16px">/100</small></div></div>
+      <div class="meter"><i style="width:${h.total}%"></i></div>
+      <button class="btn primary" data-action="goto" data-screen="pilotage">Ouvrir le Pilotage</button>
+    </article>`; })()}
     <h2>Ouvrir mes plateformes</h2>
     <div class="grid links">${PLATFORM_LINKS.map(([n, u]) =>
       `<a class="btn" href="${u}" target="_blank" rel="noopener">${esc(n)}</a>`).join("")}</div>
@@ -428,6 +437,98 @@ function renderStats() {
   $("#stats-track").addEventListener("change", e => { statsTrackId = e.target.value; renderStats(); });
 }
 
+/* ---------- Pilotage V2 : analyse autonome + actions ---------- */
+function renderPilotage() {
+  const today = todayISO();
+  const health = C.healthScore(state, today);
+  const diags = C.diagnostics(state, today);
+  const nba = C.nextBestAction(state, today);
+  const reco = C.recommendations(state, today);
+  const top = C.priorityTrack(state);
+  if (!state.hookTrackId && top) state.hookTrackId = top.track.id;
+  const hookTrack = trackById(state.hookTrackId) || (top && top.track) || state.tracks[0];
+  const hooks = hookTrack ? C.hookLab(hookTrack, state.hookSeed || 0) : [];
+  const planTrack = top ? top.track : null;
+  const plan = state.plan28 && planTrack && state.plan28.trackId === planTrack.id
+    ? C.plan28(state, planTrack, state.plan28.startDate) : [];
+  const planDone = plan.filter(s => state.tasksDone[s.key]).length;
+  $("#screen-pilotage").innerHTML = `
+    <h1>Pilotage <span class="version-badge">V2</span></h1>
+    <p class="muted">Analyse automatique de tes données réelles. Aucun chiffre inventé : si une donnée manque, l'application te dit exactement quoi saisir.</p>
+    <article class="card hero">
+      <div class="row between"><div><span class="badge">Score de santé</span>
+      <h3 style="margin-bottom:2px">${esc(health.verdict)}</h3></div>
+      <div class="score">${health.total}<small class="muted" style="font-size:16px">/100</small></div></div>
+      <div class="meter"><i style="width:${health.total}%"></i></div>
+      ${health.parts.map(p => `<div class="health-part">
+        <div class="row between"><strong>${esc(p.label)}</strong><span class="badge ${p.points >= p.max * .8 ? "ok" : p.points >= p.max * .4 ? "warn" : "bad"}">${p.points}/${p.max}</span></div>
+        <div class="meter small-meter"><i style="width:${p.max ? p.points / p.max * 100 : 0}%"></i></div>
+        <p class="muted small" style="margin:2px 0 0">${esc(p.detail)}</p></div>`).join("")}
+    </article>
+    <article class="card hero">
+      <span class="badge warn">Prochaine meilleure action</span>
+      <h3>${esc(nba.title)}</h3><p class="muted">${esc(nba.detail)}</p>
+      <button class="btn primary big-btn" data-action="goto" data-screen="${esc(nba.screen)}">${esc(nba.cta)} →</button>
+    </article>
+    <h2>Recommandations</h2>
+    <article class="card">
+      ${reco.push ? `<h3 style="margin-top:0">Titre à pousser : « ${esc(reco.push.title)} » <span class="badge">${reco.push.score}/100</span></h3>
+        <p class="muted small">${esc(reco.push.verdict)}</p>
+        <ul class="reco-list">${reco.push.reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>`
+        : `<p class="muted">Ajoute un titre actif pour obtenir une recommandation.</p>`}
+      ${reco.winner ? `<p><span class="badge ok">★ Extrait gagnant</span> « ${esc(reco.winner.title)} »
+        (${esc(reco.winner.hook)} · ${esc(reco.winner.platform)}) — <strong>${reco.winner.score}/100</strong>
+        sur « ${esc(reco.winner.trackTitle)} ».</p>`
+        : `<p class="muted">Aucun extrait gagnant pour l'instant : aucun clip avec des vues saisies.</p>`}
+      ${reco.redo.length ? `<h3>À refaire / décliner</h3><ul class="reco-list">${reco.redo.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+      ${reco.stop.length ? `<h3>À arrêter / mettre en réserve</h3><ul class="reco-list">${reco.stop.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+      ${reco.missingData.length ? `<h3>Pas assez de données : saisis d'abord</h3>
+        <ul class="reco-list">${reco.missingData.map(r => `<li>${esc(r)}</li>`).join("")}</ul>` : ""}
+    </article>
+    <h2>Diagnostic des manques</h2>
+    ${diags.length ? diags.map(d => `<article class="card diag">
+      <span class="badge ${d.severity === "haute" ? "bad" : d.severity === "moyenne" ? "warn" : ""}">${esc(d.severity)}</span>
+      <h3>${esc(d.title)}</h3><p class="muted">${esc(d.detail)}</p>
+      <button class="btn" data-action="goto" data-screen="${esc(d.screen)}">Corriger →</button>
+    </article>`).join("") : `<div class="empty">Aucun manque détecté. Continue le plan 28 jours.</div>`}
+    <h2>Hook Lab — accroches de clips</h2>
+    <article class="card">
+      <label>Titre concerné<select id="hook-track">${state.tracks.map(t =>
+        `<option value="${t.id}" ${hookTrack && t.id === hookTrack.id ? "selected" : ""}>${esc(t.title || "Sans titre")}</option>`).join("")}</select></label>
+      <p class="muted small">6 formules adaptées au titre, à son ambiance et à son histoire. Régénère jusqu'à trouver celle qui te plaît, copie, colle en première seconde du clip.</p>
+      <button class="btn primary big-btn" data-action="regen-hooks">↻ Régénérer les accroches</button>
+      <div id="hook-list">
+      ${hooks.map((h, i) => `<div class="hook-card">
+        <span class="badge">${esc(h.type)}</span>
+        <p class="hook-text">${esc(h.text)}</p>
+        <button class="btn" data-action="copy-hook" data-index="${i}">Copier cette accroche</button>
+      </div>`).join("")}
+      </div>
+    </article>
+    <h2>Plan 28 jours${planTrack ? " — « " + esc(planTrack.title || "") + " »" : ""}</h2>
+    <article class="card">
+      ${planTrack ? (plan.length ? `
+        <div class="row between"><strong>Avancement : ${planDone}/${plan.length}</strong>
+        <span class="badge ${planDone === plan.length ? "ok" : "warn"}">${Math.round(planDone / plan.length * 100)} %</span></div>
+        <div class="meter"><i style="width:${planDone / plan.length * 100}%"></i></div>
+        <p class="muted small">Plan démarré le ${fmtDate(state.plan28.startDate)}. Coche chaque action faite : c'est sauvegardé sur ton téléphone${session() ? " et dans ta synchro" : ""}.</p>
+        ${plan.map(s => `<div class="check plan-check ${state.tasksDone[s.key] ? "done" : ""}">
+          <input type="checkbox" data-plan-key="${esc(s.key)}" ${state.tasksDone[s.key] ? "checked" : ""} aria-label="${esc(s.label)}">
+          <div><div class="check-label"><strong>${s.offset === 0 ? "Jour 0" : "J+" + s.offset} · ${esc(s.label)}</strong>
+          <span class="muted small"> — ${fmtDate(s.date)}</span></div>
+          <div class="muted small">${esc(s.detail)}</div></div></div>`).join("")}
+        <button class="btn ghost" data-action="restart-plan">Recommencer le plan à aujourd'hui</button>`
+      : `<p class="muted">Un plan daté de 28 jours pour ton titre prioritaire, généré depuis son état réel (liens, clips testés, curateurs).</p>
+        <button class="btn primary big-btn" data-action="start-plan">▶ Démarrer le plan 28 jours</button>`)
+      : `<p class="muted">Ajoute un titre actif pour générer le plan.</p>`}
+    </article>`;
+  const sel = $("#hook-track");
+  if (sel) sel.addEventListener("change", e => {
+    state.hookTrackId = e.target.value; save(); renderPilotage();
+    toast("Accroches adaptées à « " + (trackById(e.target.value)?.title || "") + " » ✓");
+  });
+}
+
 /* ---------- Import / Sauvegarde / Supabase ---------- */
 const supabaseConfigured = () => !!(CFG.supabaseUrl && CFG.supabasePublishableKey);
 function session() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch (e) { return null; } }
@@ -593,6 +694,21 @@ document.addEventListener("click", async e => {
       const headers = ["trackTitle", "platform", "date", "streams", "listeners", "saves", "playlistAdds", "followers", "shares", "completion"];
       download("stats.csv", C.toCSV(headers, state.stats.map(s => Object.assign({ trackTitle: trackById(s.trackId)?.title || "" }, s))), "text/csv;charset=utf-8"); }
     else if (a === "export-ics") download("karma-music-boost-calendrier.ics", C.buildICS(allTasks()), "text/calendar;charset=utf-8");
+    else if (a === "regen-hooks") {
+      state.hookSeed = (state.hookSeed || 0) + 1; save(); renderPilotage();
+      toast("Nouvelles accroches générées ↻");
+    }
+    else if (a === "copy-hook") {
+      const t = trackById(state.hookTrackId) || state.tracks[0];
+      const hook = C.hookLab(t, state.hookSeed || 0)[Number(btn.dataset.index)];
+      if (hook) { copyText(hook.text, "Accroche"); btn.textContent = "Copié ✓"; }
+    }
+    else if (a === "start-plan" || a === "restart-plan") {
+      const top = C.priorityTrack(state);
+      if (!top) return toast("Ajoute d'abord un titre actif.");
+      state.plan28 = { trackId: top.track.id, startDate: todayISO() }; save(); renderPilotage();
+      toast("Plan 28 jours démarré pour « " + (top.track.title || "") + " » ✓");
+    }
     else if (a === "confirm-import") confirmImport();
     else if (a === "reset-all") { if (confirm("Tout effacer et repartir des 2 titres de départ ?")) {
       state = seedState(); save(); showScreen("today"); toast("Données réinitialisées."); } }
@@ -609,7 +725,11 @@ document.addEventListener("click", async e => {
 });
 document.addEventListener("change", e => {
   const key = e.target.dataset && e.target.dataset.taskKey;
-  if (key) { state.tasksDone[key] = e.target.checked; save(); renderTracks(); }
+  if (key) { state.tasksDone[key] = e.target.checked; save(); renderTracks();
+    toast(e.target.checked ? "Action cochée ✓" : "Action décochée"); }
+  const planKey = e.target.dataset && e.target.dataset.planKey;
+  if (planKey) { state.tasksDone[planKey] = e.target.checked; save(); renderPilotage();
+    toast(e.target.checked ? "Étape du plan faite ✓" : "Étape décochée"); }
 });
 document.addEventListener("submit", async e => {
   const form = e.target.closest("[data-form]"); if (!form) return;
