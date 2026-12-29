@@ -20,7 +20,7 @@ class TestFiles(unittest.TestCase):
                     "manifest.webmanifest", "sw.js", "icon.svg",
                     "icons/icon-192.png", "icons/icon-512.png",
                     "supabase/schema.sql", ".github/workflows/deploy.yml",
-                    "README.md", "DEPLOIEMENT.md"]:
+                    "README.md", "DEPLOIEMENT.md", "tools/autopilot_digest.py"]:
             self.assertTrue(os.path.isfile(os.path.join(ROOT, rel)), rel)
 
     def test_manifest_valid_and_installable(self):
@@ -52,16 +52,16 @@ class TestFiles(unittest.TestCase):
 
     def test_six_screens_and_backup(self):
         html = read("index.html")
-        for screen in ["today", "tracks", "content", "playlists", "stats", "pilotage", "visibility", "connections", "backup"]:
+        for screen in ["today", "tracks", "content", "playlists", "stats", "pilotage", "visibility", "connections", "backup", "autopilot"]:
             self.assertIn(f'id="screen-{screen}"', html)
         self.assertEqual(html.count("data-screen="), 6)
 
     def test_v5_marker_and_cache_bump(self):
-        self.assertIn("V5", read("index.html"))
+        self.assertIn("V6", read("index.html"))
         self.assertIn("version-badge", read("index.html"))
         self.assertIn("Pilotage", read("index.html"))
         self.assertIn("Connexions", read("index.html"))
-        self.assertIn('CACHE = "karma-music-boost-v5-liens"', read("sw.js"))
+        self.assertIn('CACHE = "karma-music-boost-v6-autopilote"', read("sw.js"))
         app = read("app.js")
         for token in ["renderPilotage", "healthScore", "nextBestAction", "recommendations",
                       "hookLab", "plan28", "regen-hooks", "copy-hook", "start-plan",
@@ -869,3 +869,224 @@ class TestCoreLogic(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestV6Autopilot(unittest.TestCase):
+    """V6 Pilote Autonome : fonctions pures core.js + présence UI + digest."""
+
+    def run_node(self, script):
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout.strip().splitlines()[-1])
+
+    def test_v6_ui_tokens_and_honest_channels(self):
+        app = read("app.js")
+        for token in ["renderAutopilot", "ensureV6", "autopilotPlan", "publicationQueue",
+                      "opportunityPlan", "sunoPrompt", "economySummary", "parseEconomyCSV",
+                      "toggle-auto", "autopilot-copy", "autopilot-share", "autopilot-validate",
+                      "autopilot-done", "autopilot-regen-angle", "autopilot-copy-claude",
+                      "opp-status", "suno-copy", "economy-export-csv", "publicationLog",
+                      "Publication automatique", "Pause immédiate du mode auto",
+                      "connectés côté Muse", "publication manuelle en 1 tap",
+                      "aucune clé ni mot de passe", "https://suno.com/",
+                      "Journal des décisions", "File des 7 prochains jours",
+                      "Veille opportunités", "Pipeline Suno", "Économie musique",
+                      "Autonomie sans tokens"]:
+            self.assertIn(token, app)
+        self.assertIn('id="open-autopilot"', read("index.html"))
+        self.assertEqual(read("index.html").count("data-screen="), 6)  # 6 écrans nav inchangés
+
+    def test_focus_deterministic_rotation_and_processing_excluded(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const mk = (id, rank, extra) => Object.assign({id, title:'Titre '+id, artist:'KarManoX',
+            status:'Sorti (catalogue)', catalogRank:rank, genre:'pop', mood:'joyeuse',
+            hyperfollow:'https://distrokid.com/hyperfollow/x/'+id}, extra||{});
+          const state = {tracks:[mk('a',1), mk('b',2), mk('c',3),
+            mk('wip',1,{status:'En cours de traitement', title:'En traitement'})],
+            contents:[], stats:[], experiments:[], autopilot:{autoPublish:true}};
+          const f1 = C.focusTrack(state, '2026-12-30');
+          const f2 = C.focusTrack(state, '2026-12-30');
+          const rotated = C.focusTrack(state, '2026-12-30',
+            {history:[{date:'2026-12-29', trackId:f1.track.id, angle:'Moment fort'}]});
+          const plan = C.autopilotPlan(state, '2026-12-30');
+          const angles = plan.queue7.map(q=>q.angle), titles = plan.queue7.map(q=>q.title);
+          console.log(JSON.stringify({focus:f1.track.id, same:f1.track.id===f2.track.id,
+            reasons:f1.reasons.length, rotated:rotated.track.id,
+            queue:plan.queue7.length,
+            noImmediateAngle:angles.every((a,i)=>i===0||a!==angles[i-1]),
+            noImmediateTitle:titles.every((a,i)=>i===0||a!==titles[i-1]),
+            packs:plan.packs.map(p=>[p.platform,p.ok,p.weight]),
+            journal:plan.journal.length}));
+        """)
+        self.assertTrue(r["same"])                 # déterministe
+        self.assertNotEqual(r["focus"], "wip")     # en traitement = non promouvable
+        self.assertGreaterEqual(r["reasons"], 4)   # choix explicable
+        self.assertNotEqual(r["rotated"], r["focus"])  # rotation anti-répétition
+        self.assertEqual(r["queue"], 7)
+        self.assertTrue(r["noImmediateAngle"])
+        self.assertTrue(r["noImmediateTitle"])
+        self.assertEqual(r["packs"], [["TikTok", True, 50], ["YouTube Shorts", True, 30],
+                                       ["Instagram Reels", True, 20]])
+        self.assertGreaterEqual(r["journal"], 4)
+
+    def test_pack_real_link_and_refusal_without_link(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const withLink = {id:'t', title:'Soleil', artist:'SEMPER REX', genre:'pop', mood:'joyeuse',
+            hyperfollow:'https://distrokid.com/hyperfollow/semperrex/soleil'};
+          const pack = C.autopilotPack(withLink, 'TikTok', 'Moment fort', {date:'2026-12-30'});
+          const refused = C.autopilotPack({id:'x', title:'Sans lien', artist:'S E J'}, 'TikTok', 'Moment fort', {});
+          console.log(JSON.stringify({ok:pack.ok, linkInCaption:pack.caption.includes(withLink.hyperfollow),
+            hook:!!pack.hook, onScreen:pack.onScreenText===pack.hook,
+            hashtags:(pack.hashtags.match(/#/g)||[]).length, keywords:pack.keywords.length,
+            time:pack.time, checklist:pack.checklist.items.length,
+            refusedOk:refused.ok, refusedError:refused.error}));
+        """)
+        self.assertTrue(r["ok"])
+        self.assertTrue(r["linkInCaption"])
+        self.assertTrue(r["hook"] and r["onScreen"])
+        self.assertTrue(3 <= r["hashtags"] <= 5)
+        self.assertGreater(r["keywords"], 0)
+        self.assertTrue(r["time"])
+        self.assertGreater(r["checklist"], 0)
+        self.assertFalse(r["refusedOk"])
+        self.assertIn("aucun lien HyperFollow réel", r["refusedError"])
+
+    def test_publication_queue_statuses_and_pause(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const state = {tracks:[{id:'a', title:'Soleil', artist:'KarManoX', status:'Sorti (catalogue)',
+            catalogRank:1, hyperfollow:'https://distrokid.com/hyperfollow/x/soleil'}],
+            contents:[], stats:[], experiments:[], autopilot:{autoPublish:true}};
+          const plan = C.autopilotPlan(state, '2026-12-30');
+          const paused = C.publicationQueue(plan, false);
+          console.log(JSON.stringify({
+            channels:plan.publicationQueue.map(q=>[q.channel,q.status]),
+            paused:paused.map(q=>q.status), auto:plan.autoPublish}));
+        """)
+        self.assertTrue(r["auto"])  # activé par défaut (choix d'Eric-James)
+        self.assertEqual(dict(r["channels"]), {
+            "tiktok": "waiting_connection", "youtube": "waiting_connection",
+            "instagram": "ready_auto", "facebook": "ready_auto", "threads": "ready_auto"})
+        self.assertEqual(set(r["paused"]), {"paused"})
+
+    def test_learning_from_real_numbers_only(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const empty = C.autopilotLearning({tracks:[], experiments:[], contents:[]});
+          const state = {tracks:[{id:'a', title:'Soleil', artist:'KarManoX'}], contents:[],
+            experiments:[{trackId:'a', platform:'TikTok', hookType:'Moment fort', date:'2026-12-20', views7:9000},
+                         {trackId:'a', platform:'Instagram Reels', hookType:'Performance', date:'2026-12-21', views7:1000}],
+            autopilotResults:[{trackId:'a', platform:'TikTok', angle:'Moment fort', date:'2026-12-22',
+              time:'19h', views:11000, streams:300, saves:120}]};
+          const learned = C.autopilotLearning(state);
+          console.log(JSON.stringify({emptyMeasured:empty.measured, emptyDefaults:empty.defaultsLabel,
+            measured:learned.measured, bestPlatform:learned.bestPlatform.key,
+            bestAngle:learned.bestAngle.key, bestTime:learned.bestTime.key,
+            lessons:learned.lessons}));
+        """)
+        self.assertEqual(r["emptyMeasured"], 0)
+        self.assertIn("réglages de départ", r["emptyDefaults"])
+        self.assertEqual(r["measured"], 3)
+        self.assertEqual(r["bestPlatform"], "TikTok")
+        self.assertEqual(r["bestAngle"], "Moment fort")
+        self.assertIn("soirée", r["bestTime"])
+        self.assertTrue(any("10000 vues en moyenne" in lesson for lesson in r["lessons"]))
+
+    def test_opportunity_scoring_zero_euro_rule(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const free = C.scoreOpportunity({cost:0, relevance:5, effort:1, delay:5});
+          const paid = C.scoreOpportunity({cost:19, relevance:5, effort:1, delay:5});
+          const state = {tracks:[{id:'a', title:'Soleil', artist:'KarManoX', status:'Sorti (catalogue)',
+            catalogRank:1, hyperfollow:'https://distrokid.com/hyperfollow/x/soleil'}],
+            contents:[], stats:[], experiments:[], opportunityStatus:{'spotify-pitch':'fait'}};
+          const plan = C.opportunityPlan(state, '2026-12-30');
+          console.log(JSON.stringify({free:free.score, paidExcluded:paid.excluded, paidScore:paid.score,
+            n:plan.length, allFree:plan.every(o=>o.cost===0),
+            allOfficial:plan.every(o=>/^https:\\/\\//.test(o.url) && /^https:\\/\\//.test(o.sourceUrl)),
+            deadlines:plan.map(o=>o.deadline),
+            pitchStatus:plan.find(o=>o.id==='spotify-pitch').status,
+            suggested:plan[0].suggestedTrack}));
+        """)
+        self.assertEqual(r["free"], 95)
+        self.assertTrue(r["paidExcluded"])
+        self.assertEqual(r["paidScore"], 0)
+        self.assertGreaterEqual(r["n"], 7)
+        self.assertTrue(r["allFree"] and r["allOfficial"])
+        self.assertTrue(all("vérifier" in d or "7 jours" in d for d in r["deadlines"]))
+        self.assertEqual(r["pitchStatus"], "fait")
+        self.assertIn("Soleil", r["suggested"])
+
+    def test_suno_prompt_regenerable_and_checklist(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const idea = {title:'Danse cuisine', alias:'SEMPER REX', genre:'funk pop',
+            mood:'joyeuse', theme:'danser en cuisinant', angle:'Moment fort', language:'français'};
+          const p0 = C.sunoPrompt(idea, 0), p1 = C.sunoPrompt(idea, 1);
+          const cl = C.sunoChecklist(idea, {droits:true, audio:true});
+          console.log(JSON.stringify({full:p0.full, differs:p0.full!==p1.full,
+            aliases:C.SUNO_ALIASES, statuses:C.SUNO_STATUSES,
+            score:cl.score, ready:cl.ready,
+            droits:cl.items[0].detail}));
+        """)
+        self.assertIn("SEMPER REX", r["full"])
+        self.assertIn("danser en cuisinant", r["full"])
+        self.assertTrue(r["differs"])
+        self.assertEqual(r["aliases"], ["KarManoX", "SEMPER REX", "S E J", "E J S", "KaorMoniX"])
+        self.assertEqual(r["statuses"], ["idée", "généré", "à retravailler", "prêt DistroKid", "distribué"])
+        self.assertEqual(r["score"], 33)
+        self.assertFalse(r["ready"])
+        self.assertIn("Point de contrôle", r["droits"])
+
+    def test_economy_totals_and_csv_import(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const entries = [
+            {date:'2026-11-05', trackTitle:'Soleil', platform:'DistroKid', type:'revenu', amount:12.50},
+            {date:'2026-12-05', trackTitle:'Soleil', platform:'DistroKid', type:'revenu', amount:7.50},
+            {date:'2026-12-06', trackTitle:'Lune', platform:'TikTok', type:'revenu', amount:5},
+            {date:'2026-12-07', trackTitle:'', platform:'Autre', type:'coût', amount:0}];
+          const sum = C.economySummary(entries);
+          const parsed = C.parseEconomyCSV(
+            'date,titre,plateforme,type,montant,label\\n2026-12-10,Soleil,DistroKid,revenu,"3,25",relevé\\nligne,sans,montant,,,',
+            [{id:'a', title:'Soleil'}]);
+          console.log(JSON.stringify({revenue:sum.revenue, cost:sum.cost, balance:sum.balance,
+            byTrack:sum.byTrack.map(x=>[x.key,x.balance]), byMonth:sum.byMonth.map(x=>x.key),
+            empty:C.economySummary([]).empty,
+            imported:parsed.entries, skipped:parsed.skipped}));
+        """)
+        self.assertEqual((r["revenue"], r["cost"], r["balance"]), (25, 0, 25))
+        self.assertEqual(r["byTrack"][0], ["Soleil", 20])
+        self.assertEqual(r["byMonth"], ["2026-11", "2026-12"])
+        self.assertTrue(r["empty"])
+        self.assertEqual(len(r["imported"]), 1)
+        self.assertEqual(r["imported"][0]["trackId"], "a")
+        self.assertEqual(r["imported"][0]["amount"], 3.25)
+        self.assertEqual(r["skipped"], 1)
+
+    def test_digest_script_on_export(self):
+        import tempfile
+        state = {"autopilot": {"autoPublish": True, "lastPlan": {
+                     "date": "2026-12-30", "focusTitle": "Soleil", "artist": "KarManoX",
+                     "angle": "Moment fort", "journal": ["Titre focus expliqué."],
+                     "publicationQueue": [{"label": "TikTok",
+                         "statusLabel": "En attente de connexion auto"}],
+                     "queue7": []}},
+                 "publicationLog": [], "autopilotResults": [], "experiments": [],
+                 "opportunityStatus": {}, "sunoIdeas": [],
+                 "economy": [{"type": "revenu", "amount": 12.5}]}
+        with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
+                                         encoding="utf-8") as handle:
+            json.dump(state, handle)
+            path = handle.name
+        try:
+            out = subprocess.run(["python3", os.path.join(ROOT, "tools", "autopilot_digest.py"), path],
+                                 capture_output=True, text=True)
+        finally:
+            os.unlink(path)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn("« Soleil »", out.stdout)
+        self.assertIn("Publication automatique : ACTIVÉE", out.stdout)
+        self.assertIn("12,50 €", out.stdout)
