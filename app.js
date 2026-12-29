@@ -85,9 +85,29 @@ function migrateStateCatalog(s) {
   return merged;
 }
 let catalogToastPending = false;
+/* V6 : migration douce — les données localStorage existantes sont préservées,
+   seuls les nouveaux champs sont ajoutés avec leurs valeurs de départ. */
+function ensureV6(s) {
+  s.version = 6;
+  s.autopilot = Object.assign({ autoPublish: true, angleSeed: 0, angleSeeds: {},
+    validated: {}, done: {}, history: [], lastPlan: null }, s.autopilot || {});
+  if (s.autopilot.autoPublish === undefined) s.autopilot.autoPublish = true;
+  s.autopilot.angleSeeds = s.autopilot.angleSeeds || {};
+  s.autopilot.validated = s.autopilot.validated || {};
+  s.autopilot.done = s.autopilot.done || {};
+  s.autopilot.history = s.autopilot.history || [];
+  s.autopilotResults = s.autopilotResults || [];
+  s.publicationLog = s.publicationLog || [];
+  s.opportunityStatus = s.opportunityStatus || {};
+  s.sunoIdeas = s.sunoIdeas || [];
+  s.economy = s.economy || [];
+  return s;
+}
 function seedState() {
   return {
-    version: 5, lastBackup: "", tasksDone: {}, plan28: null, hookSeed: 0, hookTrackId: "", artistAccounts: {},
+    version: 6,
+    autopilot: { autoPublish: true, angleSeed: 0, angleSeeds: {}, validated: {}, done: {}, history: [], lastPlan: null },
+    autopilotResults: [], publicationLog: [], opportunityStatus: {}, sunoIdeas: [], economy: [], lastBackup: "", tasksDone: {}, plan28: null, hookSeed: 0, hookTrackId: "", artistAccounts: {},
     experiments: [], visibilityDone: {}, contentSeed: 0, visibilityTrackId: "", packChecks: {},
     catalogMigration: CATALOG_MIGRATION,
     tracks: catalogTracks(),
@@ -115,7 +135,7 @@ function loadState() {
     s.plan28 = s.plan28 || null; s.hookSeed = s.hookSeed || 0; s.hookTrackId = s.hookTrackId || "";
     s.artistAccounts = s.artistAccounts || {}; s.experiments = s.experiments || [];
     s.visibilityDone = s.visibilityDone || {}; s.contentSeed = s.contentSeed || 0;
-    s.visibilityTrackId = s.visibilityTrackId || ""; s.packChecks = s.packChecks || {}; s.version = 5;
+    s.visibilityTrackId = s.visibilityTrackId || ""; s.packChecks = s.packChecks || {}; ensureV6(s);
     if (migrateStateCatalog(s)) catalogToastPending = true;
     return s;
   } catch (e) { catalogToastPending = true; return seedState(); }
@@ -174,13 +194,15 @@ function priorityActions() {
 function showScreen(name) {
   document.querySelectorAll(".screen").forEach(s => s.hidden = s.id !== "screen-" + name);
   document.querySelectorAll(".bottom-nav button").forEach(b => b.classList.toggle("active", b.dataset.screen === name));
-  ({ today: renderToday, tracks: renderTracks, content: renderContent, playlists: renderPlaylists, stats: renderStats, pilotage: renderPilotage, visibility: renderVisibility, connections: renderConnections, backup: renderBackup })[name]();
+  ({ today: renderToday, tracks: renderTracks, content: renderContent, playlists: renderPlaylists, stats: renderStats, pilotage: renderPilotage, visibility: renderVisibility, connections: renderConnections, backup: renderBackup, autopilot: renderAutopilot })[name]();
   window.scrollTo({ top: 0 });
 }
 document.querySelectorAll(".bottom-nav button").forEach(b => b.addEventListener("click", () => showScreen(b.dataset.screen)));
 $("#open-backup").addEventListener("click", () => showScreen("backup"));
 $("#open-connections").addEventListener("click", () => showScreen("connections"));
 $("#open-visibility").addEventListener("click", () => showScreen("visibility"));
+const openAutopilot = $("#open-autopilot");
+if (openAutopilot) openAutopilot.addEventListener("click", () => showScreen("autopilot"));
 
 /* ---------- Aujourd'hui ---------- */
 function renderToday() {
@@ -220,13 +242,19 @@ function renderToday() {
       <button class="btn primary" data-action="goto" data-screen="pilotage">Ouvrir le Pilotage</button>
     </article>`; })()}
     <article class="card hero">
-      <span class="badge">🔗 Connexions V5</span>
+      <span class="badge">🤖 Autopilote V6 · Pilote Autonome</span>
+      <h3>Plan du jour prêt, publication automatique quand c'est possible</h3>
+      <p class="muted">Titre focus choisi et expliqué, 3 packs prêts, file 7 jours, opportunités gratuites, pipeline Suno et économie — 100 % local, zéro token. Instagram/Facebook/Threads via Muse, TikTok/YouTube en 1 tap.</p>
+      <button class="btn primary big-btn" data-action="goto" data-screen="autopilot">Ouvrir l'Autopilote →</button>
+    </article>
+    <article class="card hero">
+      <span class="badge">🔗 Connexions V6</span>
       <h3>DistroKid et plateformes reliés</h3>
       <p class="muted">Ouvre DistroKid, HyperFollow et tes comptes artistes en un tap. Colle un lien copié là-bas : il se range tout seul dans le bon titre.</p>
       <button class="btn primary big-btn" data-action="goto" data-screen="connections">Ouvrir les Connexions →</button>
     </article>
     <article class="card hero">
-      <span class="badge">🚀 Moteur de visibilité V5 · Méthode des pros</span>
+      <span class="badge">🚀 Moteur de visibilité V6 · Méthode des pros</span>
       <h3>Méthode des pros : statistiques du marché appliquées à ton catalogue</h3>
       <p class="muted">${state.tracks.length} titre(s) suivis · Pondération TikTok prioritaire, horaires conseillés, checklist pack parfait, fiches complétées, objectifs par palier et apprentissage de tes expériences.</p>
       <button class="btn primary big-btn" data-action="goto" data-screen="visibility">Ouvrir le moteur →</button>
@@ -724,7 +752,7 @@ async function sharePack(t) {
   copyText(pack, "Pack de liens");
 }
 
-/* ---------- Moteur de visibilité V5 · Méthode des pros ---------- */
+/* ---------- Moteur de visibilité V5/V6 · Méthode des pros ---------- */
 function renderVisibility() {
   const today = todayISO();
   const dash = C.visibilityDashboard(state, today);
@@ -739,7 +767,7 @@ function renderVisibility() {
   const maxWeek = Math.max(1, ...dash.week.map(d => d.views));
   const done = state.visibilityDone || {};
   $("#screen-visibility").innerHTML = `
-    <h1>Moteur de visibilité <span class="version-badge">V5</span></h1>
+    <h1>Moteur de visibilité <span class="version-badge">V6</span></h1>
     <p class="muted">L'application gère le catalogue, classe les titres, prépare le contenu, planifie la semaine et apprend de tes résultats.
     <strong>Rien n'est publié sans ta validation</strong> : chaque pack se copie, s'ouvre dans l'application cible, et c'est ton tap qui publie.</p>
 
@@ -906,6 +934,305 @@ function renderVisibility() {
   });
 }
 
+/* ---------- V6 : Autopilote — Pilote Autonome ---------- */
+function autopilotKey(plan, platform) {
+  return plan.date + "|" + (plan.focus ? plan.focus.track.id : "") + "|" + platform;
+}
+async function shareText(title, text) {
+  if (navigator.share) {
+    try { await navigator.share({ title, text }); toast("Partagé ✓"); return; }
+    catch (e) { if (e && e.name === "AbortError") return; }
+  }
+  copyText(text, "Texte");
+}
+function renderAutopilot() {
+  const today = todayISO();
+  ensureV6(state);
+  const plan = C.autopilotPlan(state, today);
+  const learning = plan.learning;
+  const ap = state.autopilot;
+  /* Instantané du plan pour l'export / le résumé local, sans boucle de rendu. */
+  if (plan.focus) {
+    const snap = { date: today, focusTitle: plan.focus.track.title || "", artist: plan.focus.track.artist || "",
+      angle: plan.angle.angle, autoPublish: plan.autoPublish, journal: plan.journal,
+      queue7: plan.queue7, publicationQueue: plan.publicationQueue.map(q =>
+        ({ channel: q.channel, label: q.label, status: q.status, statusLabel: q.statusLabel, title: q.title })) };
+    if (JSON.stringify(ap.lastPlan) !== JSON.stringify(snap)) { ap.lastPlan = snap; save(); }
+  }
+  const opps = C.opportunityPlan(state, today);
+  const eco = C.economySummary(state.economy || []);
+  const goals = CATALOG.baseline ? C.proGoals(state, CATALOG.baseline) : [];
+  const channelUrl = { tiktok: "https://www.tiktok.com/", youtube: "https://studio.youtube.com/",
+    instagram: "https://www.instagram.com/", facebook: "https://www.facebook.com/", threads: "https://www.threads.net/" };
+  $("#screen-autopilot").innerHTML = `
+    <h1>Autopilote <span class="version-badge">V6</span></h1>
+    <p class="muted">Pilote autonome 100 % local : plan du jour, packs prêts, rotation, apprentissage,
+    veille opportunités, pipeline Suno et économie — <strong>zéro token Muse, zéro serveur, 0 €</strong>.
+    Aucun faux stream, aucun chiffre inventé.</p>
+
+    <article class="card hero">
+      <div class="row between"><div><span class="badge ${plan.autoPublish ? "ok" : "warn"}">
+        Publication automatique : ${plan.autoPublish ? "ACTIVÉE" : "EN PAUSE"}</span>
+      <h3 style="margin-top:6px">Publie tout automatiquement quand c'est possible</h3>
+      <p class="muted small">Ton choix du 29 décembre. État réel des canaux : <strong>Instagram, Facebook et Threads
+      sont connectés côté Muse</strong> (publication possible via Muse quand tu le demandes, minimum de tokens) ;
+      <strong>TikTok et YouTube</strong> n'ont pas de connexion de publication gratuite active ici
+      (API officielle avec autorisation de ton compte requise, à brancher plus tard) : publication manuelle en 1 tap.
+      La PWA locale seule ne peut pas publier sans serveur ni clés, et <strong>aucune clé ni mot de passe
+      n'est stocké dans l'app</strong>. Elle prépare, met en file et journalise.</p></div></div>
+      <button class="btn ${plan.autoPublish ? "danger" : "primary"} big-btn" data-action="toggle-auto">
+        ${plan.autoPublish ? "⏸ Pause immédiate du mode auto" : "▶ Réactiver la publication automatique"}</button>
+    </article>
+
+    ${plan.focus ? `
+    <h2>Plan du jour — ${fmtDate(today)}</h2>
+    <article class="card hero">
+      <span class="badge">Titre focus du jour · score autopilote ${plan.focus.score}</span>
+      <h3>« ${esc(plan.focus.track.title || "")} » <span class="muted">— ${esc(plan.focus.track.artist || "")}</span></h3>
+      <p class="muted small">Angle : <strong>${esc(plan.angle.angle)}</strong> (${esc(plan.angle.reason)}) ·
+      ${esc(plan.focus.track.status || "")}${plan.focus.track.releaseDate ? " · sortie " + fmtDate(plan.focus.track.releaseDate) : ""}</p>
+      <ul class="reco-list">${plan.focus.reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>
+      ${plan.focus.track.hyperfollow ? `<p class="muted small">Lien réel : <a href="${esc(plan.focus.track.hyperfollow)}" target="_blank" rel="noopener">${esc(plan.focus.track.hyperfollow)}</a></p>` : ""}
+    </article>
+
+    <h2>3 packs prêts (TikTok 50 % · Shorts 30 % · Reels 20 %)</h2>
+    ${plan.packs.map(pack => {
+      const key = autopilotKey(plan, pack.platform);
+      const validated = !!(ap.validated || {})[key], done = !!(ap.done || {})[key];
+      return `<article class="card">
+      <div class="row between"><strong>${esc(pack.platform)}${pack.weight ? " · " + pack.weight + " %" : ""}</strong>
+      <span class="badge ${done ? "ok" : validated ? "warn" : ""}">${done ? "Fait ✓" : validated ? "Validé" : "À valider"}</span></div>
+      ${pack.ok ? `
+      <p class="muted small">Horaire conseillé : <strong>${esc(pack.time)}</strong> · angle ${esc(pack.angle)}</p>
+      <h3>Accroche 3 secondes / texte à l'écran</h3><p class="hook-text">${esc(pack.onScreenText)}</p>
+      <h3>Légende prête</h3><pre class="copy">${esc(pack.caption)}</pre>
+      <p class="muted small">Mots-clés : ${esc(pack.keywords.join(" · "))}<br>Hashtags : ${esc(pack.hashtags)}</p>
+      <h3>Checklist qualité (${pack.checklist.score} %)</h3>
+      ${pack.checklist.items.map(item => `<div class="check plan-check ${item.done ? "done" : ""}">
+        <input type="checkbox" data-pack-check="${esc(item.key)}" data-track-id="${plan.focus.track.id}"
+          ${item.done ? "checked" : ""} ${item.auto ? "disabled" : ""} aria-label="${esc(item.label)}">
+        <div><div class="check-label"><strong>${esc(item.label)}</strong>${item.auto ? ' <span class="badge ok">auto ✓</span>' : ""}</div>
+        <div class="muted small">${esc(item.detail)}</div></div></div>`).join("")}
+      <div class="row">
+        <button class="btn primary" data-action="autopilot-copy" data-platform="${esc(pack.platform)}">Copier</button>
+        <button class="btn" data-action="autopilot-share" data-platform="${esc(pack.platform)}">Partager</button>
+        <button class="btn" data-action="autopilot-regen-angle" data-platform="${esc(pack.platform)}">↻ Régénérer l'angle</button>
+      </div>
+      <div class="row">
+        <button class="btn" data-action="autopilot-validate" data-platform="${esc(pack.platform)}">${validated ? "Validé ✓" : "Valider"}</button>
+        <button class="btn primary" data-action="autopilot-done" data-platform="${esc(pack.platform)}">${done ? "Fait ✓" : "Fait / publié"}</button>
+      </div>`
+      : `<p><span class="badge bad">Bloqué</span> ${esc(pack.error)}</p>
+        <button class="btn primary big-btn" data-action="goto" data-screen="connections">Compléter le lien dans Connexions →</button>`}
+    </article>`; }).join("")}
+
+    <h2>File de publication par canal</h2>
+    <article class="card">
+      ${plan.publicationQueue.map(q => `<div class="check">
+        <div style="flex:1"><strong>${esc(q.label)}</strong>
+        <div><span class="badge ${q.status === "ready_auto" ? "ok" : q.status === "paused" ? "warn" : "bad"}">${esc(q.statusLabel)}</span></div>
+        <div class="muted small">${esc(q.note)}</div>
+        ${q.packOk ? `<div class="muted small">« ${esc(q.title)} » · ${esc(q.angle)} · ${esc(q.time)}</div>`
+          : `<div class="muted small">${esc(q.packError)}</div>`}</div>
+        <div class="grid" style="flex:0 0 auto">
+          ${q.status === "ready_auto" && q.packOk ? `<button class="btn primary" data-action="autopilot-copy-claude" data-channel="${esc(q.channel)}">Copier la demande pour Muse</button>` : ""}
+          <a class="btn" href="${channelUrl[q.channel]}" target="_blank" rel="noopener">Ouvrir ${esc(q.label)}</a>
+          <button class="btn" data-action="autopilot-done" data-platform="${esc(q.platform)}" data-channel="${esc(q.channel)}">Marquer publié</button>
+        </div></div>`).join("")}
+      <p class="muted small">Pour Instagram/Facebook/Threads : copie la demande, colle-la à Muse, il publie via les comptes connectés.
+      Pour TikTok/YouTube : copie le pack ci-dessus et publie en 1 tap dans ton application.</p>
+    </article>
+
+    <h2>File des 7 prochains jours</h2>
+    <article class="card">
+      ${plan.queue7.map(q => `<div class="check"><div style="flex:1">
+        <strong>${fmtDate(q.date)} · ${esc(q.platform)} · ${esc(q.time)}</strong>
+        <div>« ${esc(q.title)} » — ${esc(q.artist)} · angle ${esc(q.angle)}</div>
+        <div class="muted small">${esc(q.reason)}</div></div></div>`).join("")}
+    </article>
+
+    <h2>Journal des décisions de l'autopilote</h2>
+    <article class="card"><ul class="reco-list">${plan.journal.map(j => `<li>${esc(j)}</li>`).join("")}</ul>
+    ${(state.publicationLog || []).length ? `<h3>Journal des publications</h3>
+      ${(state.publicationLog || []).slice().reverse().slice(0, 15).map(p => `<div class="check"><div style="flex:1">
+        <strong>${esc(p.channel || p.platform || "")}</strong> · « ${esc(p.title || "")} »
+        <div class="muted small">${fmtDate(p.date)} · angle ${esc(p.angle || "")} · statut ${esc(p.status || "")}</div></div></div>`).join("")}` : ""}
+    </article>`
+    : `<div class="empty">${esc(plan.error || "Aucun plan possible.")}</div>`}
+
+    <h2>Apprentissage par les chiffres réels</h2>
+    <article class="card">
+      ${learning.hasData ? `<p><span class="badge ok">${learning.measured} publication(s) mesurée(s)</span></p>
+        <ul class="reco-list">${learning.lessons.map(l => `<li>${esc(l)}</li>`).join("")}</ul>
+        <p class="muted small">Preuve chiffrée ci-dessus, calculée uniquement depuis tes saisies (expériences, résultats autopilote, clips Contenu).
+        Le prochain titre, l'angle et les plateformes en tiennent compte dès 2 mesures par angle.</p>`
+      : `<p><span class="badge warn">Réglages de départ</span></p><p class="muted">${esc(learning.defaultsLabel)}</p>`}
+      <form data-form="autopilot-result">
+        <label>Titre<select name="trackId">${state.tracks.map(t =>
+          `<option value="${t.id}" ${plan.focus && t.id === plan.focus.track.id ? "selected" : ""}>${esc(t.title || "Sans titre")} — ${esc(t.artist || "")}</option>`).join("")}</select></label>
+        <div class="grid two">
+          <div>${selectField("Plateforme", "platform", "TikTok", ["TikTok", "YouTube Shorts", "Instagram Reels", "Facebook", "Threads"])}</div>
+          <div>${selectField("Angle", "angle", plan.angle ? plan.angle.angle : C.PRO_ANGLES[0], C.PRO_ANGLES)}</div>
+          <div>${field("Date", "date", today, 'type="date"')}</div>
+          <div>${field("Heure de publication (ex. 19h)", "time", "", 'placeholder="19h"')}</div>
+          <div>${field("Vues", "views", "", 'type="number" min="0" inputmode="numeric"')}</div>
+          <div>${field("Écoutes / clics lien", "streams", "", 'type="number" min="0" inputmode="numeric"')}</div>
+          <div>${field("Saves / sauvegardes", "saves", "", 'type="number" min="0" inputmode="numeric"')}</div>
+        </div>
+        <button class="btn primary big-btn" type="submit">Enregistrer les chiffres réels</button>
+      </form>
+    </article>
+
+    <h2>Veille opportunités (0 €, sources officielles)</h2>
+    <p class="muted small">Sources vérifiées le 29 décembre 2026. Aucune deadline inventée : quand elle dépend
+    de ta sortie ou de la source, c'est écrit. Les appels sync sans source officielle vérifiable sont écartés pour l'instant.</p>
+    ${opps.map(o => `<article class="card">
+      <div class="row between"><strong>${esc(o.title)}</strong>
+      <span class="badge ${o.score >= 80 ? "ok" : o.score >= 60 ? "warn" : ""}">score ${o.score}/100</span></div>
+      <p class="muted small">${esc(o.scoreReason)}<br>Source : ${esc(o.source)} · Délai : ${esc(o.deadline)}</p>
+      <p>${esc(o.action)}</p>
+      <p class="muted small">Titre à proposer : <strong>${esc(o.suggestedTrack)}</strong><br>${esc(o.suggestedNote)}</p>
+      <div class="row">
+        <a class="btn primary" href="${esc(o.url)}" target="_blank" rel="noopener">Ouvrir la source</a>
+        <a class="btn" href="${esc(o.sourceUrl)}" target="_blank" rel="noopener">Lire la règle officielle</a>
+      </div>
+      <div class="row" role="group" aria-label="Statut opportunité">
+        ${["à faire", "fait", "écarté"].map(st => `<button class="btn ${o.status === st ? "primary" : ""}"
+          data-action="opp-status" data-id="${esc(o.id)}" data-status="${st}">${st === "à faire" ? "À faire" : st === "fait" ? "Fait ✓" : "Écarté"}${o.status === st ? " ●" : ""}</button>`).join("")}
+      </div>
+    </article>`).join("")}
+
+    <h2>Pipeline Suno — création</h2>
+    <article class="card hero">
+      <p class="muted small">Idées → prompt Suno prêt à copier → statut → checklist avant DistroKid.
+      Les droits selon ton offre Suno sont un point de contrôle à vérifier par toi sur ton compte :
+      l'app n'affirme aucune condition commerciale à ta place.</p>
+      <form data-form="suno-idea">
+        ${field("Titre de travail", "title", "", 'placeholder="Ex. Danse dans la cuisine" required')}
+        ${field("Thème / idée", "theme", "", 'placeholder="De quoi parle la chanson ?"')}
+        <div class="grid two">
+          <div>${selectField("Alias artiste", "alias", "KarManoX", C.SUNO_ALIASES)}</div>
+          <div>${selectField("Angle de promotion", "angle", "Moment fort", C.PRO_ANGLES)}</div>
+          <div>${field("Genre", "genre", "", 'placeholder="pop française entraînante"')}</div>
+          <div>${field("Ambiance", "mood", "", 'placeholder="joyeuse, lumineuse"')}</div>
+          <div>${selectField("Langue", "language", "français", ["français", "anglais", "français et anglais"])}</div>
+        </div>
+        <button class="btn primary big-btn" type="submit">Ajouter l'idée et générer le prompt Suno</button>
+      </form>
+      <a class="btn" href="https://suno.com/" target="_blank" rel="noopener" style="margin-top:10px">Ouvrir Suno</a>
+    </article>
+    ${(state.sunoIdeas || []).length ? (state.sunoIdeas || []).slice().reverse().map(idea => {
+      const prompt = C.sunoPrompt(idea, idea.seed || 0);
+      const cl = C.sunoChecklist(idea, idea.checks || {});
+      return `<article class="card">
+      <div class="row between"><strong>« ${esc(idea.title || "Sans titre")} » — ${esc(idea.alias || "")}</strong>
+      <span class="badge ${cl.ready ? "ok" : "warn"}">checklist ${cl.score} %</span></div>
+      <label>Statut<select data-suno-status="${idea.id}">${C.SUNO_STATUSES.map(st =>
+        `<option ${st === idea.status ? "selected" : ""}>${esc(st)}</option>`).join("")}</select></label>
+      <h3>Prompt Suno prêt à copier</h3><pre class="copy">${esc(prompt.full)}</pre>
+      <div class="row">
+        <button class="btn primary" data-action="suno-copy" data-id="${idea.id}">Copier le prompt</button>
+        <button class="btn" data-action="suno-regen" data-id="${idea.id}">↻ Régénérer</button>
+        <a class="btn" href="https://suno.com/" target="_blank" rel="noopener">Ouvrir Suno</a>
+        <button class="btn ghost" data-action="suno-delete" data-id="${idea.id}" aria-label="Supprimer l'idée">✕</button>
+      </div>
+      <h3>Checklist avant distribution</h3><p class="muted small">${esc(cl.verdict)}</p>
+      ${cl.items.map(item => `<div class="check plan-check ${item.done ? "done" : ""}">
+        <input type="checkbox" data-suno-check="${esc(item.key)}" data-idea-id="${idea.id}"
+          ${item.done ? "checked" : ""} aria-label="${esc(item.label)}">
+        <div><div class="check-label"><strong>${esc(item.label)}</strong></div>
+        <div class="muted small">${esc(item.detail)}</div></div></div>`).join("")}
+    </article>`; }).join("") : `<div class="empty">Aucune idée Suno pour l'instant : ajoute la première ci-dessus, le prompt se génère tout seul.</div>`}
+
+    <h2>Économie musique</h2>
+    <article class="card">
+      ${eco.empty ? `<p class="muted">Aucun revenu ni coût saisi : rien n'est pré-rempli ni inventé.
+        Saisis tes relevés DistroKid/plateformes ci-dessous ou importe un CSV
+        (<code>date,titre,plateforme,type,montant,label</code>). Aucune connexion bancaire.</p>`
+      : `<div class="grid two">
+        <div><span class="badge ok">Revenus</span><div class="score" style="font-size:30px">${eco.revenue.toLocaleString("fr-FR")} €</div></div>
+        <div><span class="badge warn">Coûts</span><div class="score" style="font-size:30px">${eco.cost.toLocaleString("fr-FR")} €</div></div>
+        <div><span class="badge">Solde</span><div class="score" style="font-size:30px">${eco.balance.toLocaleString("fr-FR")} €</div></div>
+        <div><span class="badge">Lignes</span><div class="score" style="font-size:30px">${eco.count}</div></div></div>
+        <h3>Revenu par titre</h3>
+        ${eco.byTrack.slice(0, 10).map(r => `<div class="check"><div style="flex:1"><strong>${esc(r.key)}</strong>
+          <div class="muted small">revenus ${r.revenue.toLocaleString("fr-FR")} € · coûts ${r.cost.toLocaleString("fr-FR")} € · ${r.count} ligne(s)</div></div>
+          <strong>${r.balance.toLocaleString("fr-FR")} €</strong></div>`).join("")}
+        <h3>Par plateforme / par mois</h3>
+        <p class="muted small">${eco.byPlatform.map(r => esc(r.key) + " : " + r.balance.toLocaleString("fr-FR") + " €").join(" · ")}</p>
+        <p class="muted small">${eco.byMonth.map(r => esc(r.key) + " : " + r.balance.toLocaleString("fr-FR") + " €").join(" · ")}</p>`}
+      ${goals.length ? `<h3>Objectifs par palier (existants)</h3>
+        ${goals.map(g => `<div class="health-part"><div class="row between"><strong>${esc(g.label)}</strong>
+          <span class="badge ${g.reached ? "ok" : "warn"}">${g.current.toLocaleString("fr-FR")} / ${g.target.toLocaleString("fr-FR")} · ${g.percent} %</span></div>
+          <div class="meter small-meter"><i style="width:${g.percent}%"></i></div></div>`).join("")}` : ""}
+      <form data-form="economy-entry">
+        <label>Titre<select name="trackId"><option value="">Sans titre / général</option>${state.tracks.map(t =>
+          `<option value="${t.id}">${esc(t.title || "Sans titre")} — ${esc(t.artist || "")}</option>`).join("")}</select></label>
+        <div class="grid two">
+          <div>${field("Date", "date", today, 'type="date"')}</div>
+          <div>${selectField("Type", "type", "revenu", ["revenu", "coût"])}</div>
+          <div>${field("Montant (€)", "amount", "", 'type="number" step="0.01" min="0" inputmode="decimal" required')}</div>
+          <div>${selectField("Plateforme / source", "platform", "DistroKid", ["DistroKid", "Spotify", "TikTok", "YouTube", "Instagram", "Deezer", "Apple Music", "Autre"])}</div>
+        </div>
+        ${field("Libellé", "label", "", 'placeholder="Ex. relevé DistroKid du mois"')}
+        <button class="btn primary big-btn" type="submit">Ajouter au registre</button>
+      </form>
+      <label>Importer un CSV économie<input id="economy-file" type="file" accept=".csv,text/csv"></label>
+      <div class="row">
+        <button class="btn" data-action="economy-export-csv">Exporter CSV</button>
+        <button class="btn" data-action="economy-export-json">Exporter JSON</button>
+      </div>
+      ${(state.economy || []).length ? `<h3>Dernières lignes</h3>
+        ${(state.economy || []).slice().reverse().slice(0, 15).map(e => `<div class="check">
+          <div style="flex:1"><strong>${esc(e.trackTitle || "Général")}</strong> · ${esc(e.platform || "")}
+          <div class="muted small">${fmtDate(e.date)} · ${esc(e.type)} · ${esc(e.label || "")}</div></div>
+          <strong>${e.type === "coût" ? "−" : "+"}${C.num(e.amount).toLocaleString("fr-FR")} €</strong>
+          <button class="btn ghost" data-action="economy-delete" data-id="${e.id}" aria-label="Supprimer la ligne">✕</button></div>`).join("")}` : ""}
+    </article>
+
+    <h2>Autonomie sans tokens — qui fait quoi</h2>
+    <article class="card">
+      <h3>L'app fait seule (0 token, 0 €)</h3>
+      <ul class="reco-list">
+        <li>Choisit le titre focus du jour et explique pourquoi (liens, complétude, récence, chiffres saisis, rotation).</li>
+        <li>Génère les 3 packs (accroche 3 s, texte à l'écran, légende, hashtags, mots-clés, lien réel, horaire, checklist) et la file des 7 jours.</li>
+        <li>Apprend de tes chiffres saisis : plateforme, angle et créneau gagnants avec la preuve.</li>
+        <li>Score les opportunités gratuites officielles et propose le titre à pousser.</li>
+        <li>Prépare les prompts Suno et tient le registre économie revenus/coûts.</li>
+        <li>Met en file la publication par canal et journalise chaque publication.</li>
+      </ul>
+      <h3>Il te reste</h3>
+      <ul class="reco-list">
+        <li>Valider ou régénérer l'angle si un pack ne te plaît pas (pause du mode auto possible à tout moment).</li>
+        <li>Publier en 1 tap sur TikTok/YouTube ; demander à Muse de publier sur Instagram/Facebook/Threads (minimum de tokens).</li>
+        <li>Saisir les vues/écoutes/saves après publication pour que l'app apprenne.</li>
+        <li>Les gestes DistroKid et Suno dans tes applications (upload, pitch, droits selon ton offre).</li>
+      </ul>
+      <p class="muted small">Limite honnête : sans serveur ni clés (et aucune clé stockée ici), la PWA ne publie pas
+      littéralement toute seule et ne récupère pas les chiffres des plateformes automatiquement.
+      Tout le reste — décider, préparer, classer, apprendre — est autonome et gratuit.</p>
+      <div class="row">
+        <button class="btn primary" data-action="export-json">Exporter tout l'état (JSON)</button>
+        <button class="btn" data-action="goto-backup">Importer / restaurer</button>
+      </div>
+    </article>`;
+  const ecoFile = $("#economy-file");
+  if (ecoFile) ecoFile.addEventListener("change", async e => {
+    const file = e.target.files[0]; if (!file) return;
+    try {
+      const parsed = C.parseEconomyCSV(await file.text(), state.tracks);
+      if (!parsed.entries.length) return toast("CSV économie : aucune ligne lisible (colonnes date,titre,plateforme,type,montant).");
+      state.economy = (state.economy || []).concat(parsed.entries.map(x => Object.assign({ id: uid() }, x)));
+      save(); renderAutopilot();
+      toast(parsed.entries.length + " ligne(s) économie importée(s)" +
+        (parsed.skipped ? ", " + parsed.skipped + " ignorée(s)" : "") + " ✓");
+    } catch (err) { toast("Import économie impossible : " + err.message); }
+  });
+  /* Les cases checklist des packs renvoient vers l'écran courant. */
+  document.querySelectorAll("#screen-autopilot [data-pack-check]").forEach(box =>
+    box.addEventListener("change", () => setTimeout(renderAutopilot, 0)));
+}
+
 /* ---------- Import / Sauvegarde / Supabase ---------- */
 const supabaseConfigured = () => !!(CFG.supabaseUrl && CFG.supabasePublishableKey);
 function session() { try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch (e) { return null; } }
@@ -1000,7 +1327,7 @@ function confirmImport() {
   let added = 0, skipped = 0;
   if (pendingImport.kind === "json") {
     const hadFlag = pendingImport.data && pendingImport.data.catalogMigration === CATALOG_MIGRATION;
-    state = Object.assign(seedState(), pendingImport.data);
+    state = ensureV6(Object.assign(seedState(), pendingImport.data));
     if (!hadFlag) { state.catalogMigration = ""; if (migrateStateCatalog(state)) catalogToastPending = true; }
     state.tasksDone = state.tasksDone || {}; added = state.tracks.length;
   } else if (pendingImport.kind === "catalog") {
@@ -1053,7 +1380,7 @@ async function syncPull() {
   if (!rows.length) return toast("Aucune donnée Supabase pour ce compte.");
   if (!confirm("Remplacer les données locales par celles de Supabase (" + rows[0].updated_at + ") ?")) return;
   const hadFlag = rows[0].data && rows[0].data.catalogMigration === CATALOG_MIGRATION;
-  state = Object.assign(seedState(), rows[0].data);
+  state = ensureV6(Object.assign(seedState(), rows[0].data));
   if (!hadFlag) { state.catalogMigration = ""; migrateStateCatalog(state); }
   save(); renderBackup(); toast(hadFlag ? "Données récupérées ✓" : "Catalogue DistroKid chargé : 239 titres, liens des 50 récentes complétés ✓");
 }
@@ -1169,6 +1496,79 @@ document.addEventListener("click", async e => {
       }, null, 2), "application/json");
       toast("Expériences et leçons exportées ✓");
     }
+    else if (a === "toggle-auto") {
+      ensureV6(state); state.autopilot.autoPublish = !state.autopilot.autoPublish; save(); renderAutopilot();
+      toast(state.autopilot.autoPublish ? "Publication automatique réactivée ▶" : "Mode auto en pause ⏸ rien ne partira sans toi");
+    }
+    else if (a.startsWith("autopilot-")) {
+      ensureV6(state);
+      const plan = C.autopilotPlan(state, todayISO());
+      const platform = btn.dataset.platform || "";
+      const pack = (plan.packs || []).find(p => p.platform === platform) ||
+        (plan.publicationQueue || []).find(q => q.platform === platform);
+      const caption = pack && (pack.caption || "");
+      if (a === "autopilot-copy") {
+        if (!caption) return toast("Pack bloqué : " + ((pack && pack.error) || "lien manquant, voir Connexions."));
+        copyText(caption, "Pack " + platform); btn.textContent = "Copié ✓";
+      } else if (a === "autopilot-share") {
+        if (!caption) return toast("Pack bloqué : lien manquant, voir Connexions.");
+        await shareText("« " + (plan.focus.track.title || "") + " » — " + (plan.focus.track.artist || ""), caption);
+      } else if (a === "autopilot-regen-angle") {
+        const k = todayISO() + "|" + platform;
+        state.autopilot.angleSeeds[k] = (state.autopilot.angleSeeds[k] || 0) + 1;
+        save(); renderAutopilot(); toast("Nouvel angle généré pour " + platform + " ↻");
+      } else if (a === "autopilot-validate") {
+        state.autopilot.validated[autopilotKey(plan, platform)] = true; save(); renderAutopilot();
+        toast("Pack " + platform + " validé ✓");
+      } else if (a === "autopilot-done") {
+        const channel = btn.dataset.channel || platform;
+        state.autopilot.done[autopilotKey(plan, platform)] = true;
+        state.autopilot.history.push({ date: todayISO(), trackId: plan.focus.track.id, angle: plan.angle.angle });
+        state.publicationLog.push({ id: uid(), date: todayISO(), channel, platform,
+          trackId: plan.focus.track.id, title: plan.focus.track.title || "",
+          angle: plan.angle.angle, status: "publié" });
+        save(); renderAutopilot();
+        toast("Publication journalisée ✓ saisis ses chiffres dans Apprentissage quand ils arrivent");
+      } else if (a === "autopilot-copy-claude") {
+        const q = (plan.publicationQueue || []).find(x => x.channel === btn.dataset.channel);
+        if (!q || !q.packOk) return toast("Pack bloqué : lien manquant, voir Connexions.");
+        copyText("Publie ce pack musique sur " + q.label + " (publication automatique activée par moi) :\n\n" +
+          q.caption + "\n\nTitre : « " + q.title + " » — " + q.artist + " · angle " + q.angle +
+          " · horaire conseillé " + q.time, "Demande pour Muse");
+        btn.textContent = "Demande copiée ✓ colle-la à Muse";
+      }
+    }
+    else if (a === "opp-status") {
+      ensureV6(state); state.opportunityStatus[id] = btn.dataset.status; save(); renderAutopilot();
+      toast("Opportunité marquée « " + btn.dataset.status + " » ✓");
+    }
+    else if (a === "suno-copy" || a === "suno-regen" || a === "suno-delete") {
+      ensureV6(state);
+      const idea = (state.sunoIdeas || []).find(x => x.id === id);
+      if (!idea) return toast("Idée introuvable.");
+      if (a === "suno-copy") { copyText(C.sunoPrompt(idea, idea.seed || 0).full, "Prompt Suno"); btn.textContent = "Copié ✓"; }
+      else if (a === "suno-regen") { idea.seed = (idea.seed || 0) + 1; save(); renderAutopilot(); toast("Prompt Suno régénéré ↻"); }
+      else if (confirm("Supprimer cette idée Suno ?")) {
+        state.sunoIdeas = state.sunoIdeas.filter(x => x.id !== id); save(); renderAutopilot(); toast("Idée supprimée.");
+      }
+    }
+    else if (a === "economy-delete") {
+      ensureV6(state); state.economy = (state.economy || []).filter(x => x.id !== id);
+      save(); renderAutopilot(); toast("Ligne économie supprimée.");
+    }
+    else if (a === "economy-export-csv") {
+      const headers = ["date", "titre", "plateforme", "type", "montant", "label"];
+      download("karma-music-boost-economie.csv", C.toCSV(headers, (state.economy || []).map(e => ({
+        date: e.date, titre: e.trackTitle || "", plateforme: e.platform || "",
+        type: e.type, montant: e.amount, label: e.label || "" }))), "text/csv;charset=utf-8");
+      toast("Économie exportée en CSV ✓");
+    }
+    else if (a === "economy-export-json") {
+      download("karma-music-boost-economie.json", JSON.stringify({
+        exportedAt: new Date().toISOString(), entries: state.economy || [],
+        summary: C.economySummary(state.economy || []) }, null, 2), "application/json");
+      toast("Économie exportée en JSON ✓");
+    }
     else if (a === "confirm-import") confirmImport();
     else if (a === "reset-all") { if (confirm("Tout effacer et repartir du catalogue DistroKid de 239 titres ?")) {
       state = seedState(); save(); showScreen("today"); toast("Données réinitialisées."); } }
@@ -1198,8 +1598,20 @@ document.addEventListener("change", e => {
   const packCheck = e.target.dataset && e.target.dataset.packCheck;
   if (packCheck) { const tid = e.target.dataset.trackId;
     state.packChecks = state.packChecks || {}; state.packChecks[tid] = state.packChecks[tid] || {};
-    state.packChecks[tid][packCheck] = e.target.checked; save(); renderVisibility();
+    state.packChecks[tid][packCheck] = e.target.checked; save();
+    if (!$("#screen-autopilot").hidden) renderAutopilot(); else renderVisibility();
     toast(e.target.checked ? "Point qualité coché ✓ conformité recalculée" : "Point décoché"); }
+  const sunoStatus = e.target.dataset && e.target.dataset.sunoStatus;
+  if (sunoStatus) { ensureV6(state);
+    const idea = (state.sunoIdeas || []).find(x => x.id === sunoStatus);
+    if (idea) { idea.status = e.target.value; save(); renderAutopilot();
+      toast("Statut Suno : " + e.target.value + " \u2713"); } }
+  const sunoCheck = e.target.dataset && e.target.dataset.sunoCheck;
+  if (sunoCheck) { ensureV6(state);
+    const idea = (state.sunoIdeas || []).find(x => x.id === e.target.dataset.ideaId);
+    if (idea) { idea.checks = idea.checks || {}; idea.checks[sunoCheck] = e.target.checked;
+      save(); renderAutopilot();
+      toast(e.target.checked ? "Point checklist Suno coché \u2713" : "Point décoché"); } }
   const planKey = e.target.dataset && e.target.dataset.planKey;
   if (planKey) { state.tasksDone[planKey] = e.target.checked; save(); renderPilotage();
     toast(e.target.checked ? "Étape du plan faite ✓" : "Étape décochée"); }
@@ -1227,6 +1639,25 @@ document.addEventListener("submit", async e => {
       state.experiments.push(Object.assign({ id: uid(), title: t ? t.title : "", artist: t ? t.artist : "" }, data));
       save(); renderVisibility();
       toast("Expérience enregistrée : l'application apprend de tes résultats ✓");
+    } else if (kind === "autopilot-result") {
+      ensureV6(state);
+      const t = trackById(data.trackId);
+      state.autopilotResults.push(Object.assign({ id: uid(), title: t ? t.title : "" }, data));
+      save(); renderAutopilot();
+      toast("Chiffres réels enregistrés : l'autopilote recalcule les gagnants \u2713");
+    } else if (kind === "suno-idea") {
+      ensureV6(state);
+      state.sunoIdeas.push(Object.assign({ id: uid(), status: "idée", seed: 0, checks: {} }, data));
+      save(); renderAutopilot();
+      toast("Idée Suno ajoutée : prompt prêt à copier \u2713");
+    } else if (kind === "economy-entry") {
+      ensureV6(state);
+      const t = trackById(data.trackId);
+      state.economy.push({ id: uid(), date: data.date || todayISO(), trackId: data.trackId || "",
+        trackTitle: t ? t.title : "", platform: data.platform || "Autre", type: data.type || "revenu",
+        amount: Math.abs(C.num(data.amount)), label: data.label || "" });
+      save(); renderAutopilot();
+      toast("Ligne économie ajoutée \u2713 solde recalculé");
     } else if (kind === "login") {
       const res = await supabaseFetch("/auth/v1/token?grant_type=password", { method: "POST",
         body: JSON.stringify({ email: data.email, password: data.password }) });

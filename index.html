@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#14092b">
-<meta name="description" content="KARMA Music Boost — piloter ses sorties DistroKid, pitchs, clips, playlists et statistiques. Gratuit, sans faux streams.">
+<meta name="description" content="KARMA Music Boost — pilote autonome local : plan du jour, packs, opportunités, Suno, économie, sorties DistroKid. Gratuit, sans faux streams.">
 <title>KARMA Music Boost</title>
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
@@ -14,9 +14,10 @@
 <body>
 <header class="topbar">
   <div class="brand"><span class="logo" aria-hidden="true">K</span>
-    <div><strong>KARMA Music Boost <span class="version-badge">V5</span></strong><small id="sync-state">Mode local</small></div>
+    <div><strong>KARMA Music Boost <span class="version-badge">V6</span></strong><small id="sync-state">Mode local</small></div>
   </div>
   <div class="row" style="flex-wrap:nowrap">
+    <button class="icon-btn" id="open-autopilot" aria-label="Autopilote, pilote autonome">🤖</button>
     <button class="icon-btn" id="open-visibility" aria-label="Moteur de visibilité">🚀</button>
     <button class="icon-btn" id="open-connections" aria-label="Connexions DistroKid et plateformes">🔗</button>
     <button class="icon-btn" id="open-backup" aria-label="Import et sauvegarde">⇅</button>
@@ -32,6 +33,7 @@
   <section class="screen" id="screen-pilotage" aria-label="Pilotage" hidden></section>
   <section class="screen" id="screen-visibility" aria-label="Moteur de visibilité" hidden></section>
   <section class="screen" id="screen-connections" aria-label="Connexions DistroKid et plateformes" hidden></section>
+  <section class="screen" id="screen-autopilot" aria-label="Autopilote, pilote autonome" hidden></section>
   <section class="screen" id="screen-backup" aria-label="Import et sauvegarde" hidden></section>
 </main>
 

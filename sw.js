@@ -1,4 +1,4 @@
-const CACHE = "karma-music-boost-v5-liens";
+const CACHE = "karma-music-boost-v6-autopilote";
 const ASSETS = ["./", "index.html", "styles.css", "catalogue.js", "core.js", "app.js", "config.js",
   "manifest.webmanifest", "icon.svg", "icons/icon-192.png", "icons/icon-512.png"];
 self.addEventListener("install", e => {

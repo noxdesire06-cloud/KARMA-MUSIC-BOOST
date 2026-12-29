@@ -136,3 +136,20 @@ pre.copy{white-space:pre-wrap;word-break:break-word;background:rgba(0,0,0,.3);bo
 #screen-visibility table{min-width:520px}
 #screen-visibility td{line-height:1.4}
 .check input[disabled]{opacity:.75}
+
+/* V6 Autopilote */
+#screen-autopilot .check .btn{flex:0 0 auto}
+#screen-autopilot .grid .btn{width:100%}
+#screen-autopilot pre.copy{max-width:100%}
+@media (max-width:420px){
+  .brand strong{font-size:15px}
+  .icon-btn{min-width:44px;min-height:48px}
+  #screen-autopilot .check{flex-wrap:wrap}
+}
+@media (max-width:480px){
+  .topbar{padding:8px}
+  .topbar .row{gap:6px}
+  .logo{width:36px;height:36px;flex-basis:36px;font-size:20px}
+  .brand strong{white-space:normal;line-height:1.15}
+  .icon-btn{min-width:42px;padding:0 6px}
+}

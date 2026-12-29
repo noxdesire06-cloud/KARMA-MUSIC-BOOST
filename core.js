@@ -1074,6 +1074,497 @@
         action: "Saisir vues, sauvegardes, partages et commentaires de chaque publication : l'app apprend et ajuste." }
     ];
   }
+  /* ---------- V6 : Pilote Autonome (100 % local, zéro token, zéro serveur) ----------
+     Moteur déterministe : mêmes données = même plan. Aucun chiffre inventé :
+     sans saisie, les réglages de départ V5 restent étiquetés comme tels.
+     Publication : la PWA seule ne publie rien (pas de serveur, aucune clé
+     stockée). Instagram/Facebook/Threads sont connectés côté Muse ;
+     TikTok/YouTube restent en publication manuelle 1 tap tant qu'aucune
+     connexion de publication gratuite n'est branchée. */
+  const AUTOPILOT_PLATFORMS = [
+    { platform: "TikTok", weight: 50, channel: "tiktok", url: "https://www.tiktok.com/" },
+    { platform: "YouTube Shorts", weight: 30, channel: "youtube", url: "https://studio.youtube.com/" },
+    { platform: "Instagram Reels", weight: 20, channel: "instagram", url: "https://www.instagram.com/" }
+  ];
+  const PUBLICATION_CHANNELS = [
+    { channel: "tiktok", label: "TikTok", platform: "TikTok", autoVia: null,
+      note: "Pas de connexion de publication gratuite active ici : API officielle avec autorisation de ton compte requise, à brancher plus tard. En attendant : publication manuelle en 1 tap dans ton application." },
+    { channel: "youtube", label: "YouTube Shorts", platform: "YouTube Shorts", autoVia: null,
+      note: "Pas de connexion de publication gratuite active ici : API officielle avec autorisation de ton compte requise, à brancher plus tard. En attendant : publication manuelle en 1 tap dans ton application." },
+    { channel: "instagram", label: "Instagram Reels", platform: "Instagram Reels", autoVia: "Muse",
+      note: "Connecté côté Muse : publication possible via Muse quand tu le demandes (minimum de tokens). La PWA prépare et met en file, elle ne publie pas seule." },
+    { channel: "facebook", label: "Facebook", platform: "Facebook", autoVia: "Muse",
+      note: "Connecté côté Muse : publication possible via Muse quand tu le demandes (minimum de tokens). La PWA prépare et met en file, elle ne publie pas seule." },
+    { channel: "threads", label: "Threads", platform: "Threads", autoVia: "Muse",
+      note: "Connecté côté Muse : publication possible via Muse quand tu le demandes (minimum de tokens). La PWA prépare et met en file, elle ne publie pas seule." }
+  ];
+  const dateSeed = iso => String(iso || "").split("").reduce((s, ch) => s + ch.charCodeAt(0), 0);
+  function promotableTracks(state) {
+    return activeTracks(state || {}).filter(t => t.status !== "En cours de traitement");
+  }
+  function autopilotHistory(state) {
+    const ap = (state && state.autopilot) || {};
+    const fromLog = ((state && state.publicationLog) || [])
+      .filter(p => p.status === "publié" || p.status === "fait")
+      .map(p => ({ date: p.date, trackId: p.trackId, angle: p.angle || "" }));
+    return [...(ap.history || []), ...fromLog];
+  }
+  function measuredResults(state) {
+    const out = [];
+    for (const e of (state && state.experiments) || []) {
+      const views = experimentViews(e);
+      if (views > 0) out.push({ trackId: e.trackId, platform: e.platform || "", angle: e.hookType || "",
+        date: e.date || "", time: e.time || "", views, streams: num(e.streams), saves: num(e.saves), source: "expérience" });
+    }
+    for (const r of (state && state.autopilotResults) || []) {
+      if (num(r.views) > 0 || num(r.streams) > 0 || num(r.saves) > 0)
+        out.push({ trackId: r.trackId, platform: r.platform || "", angle: r.angle || "",
+          date: r.date || "", time: r.time || "", views: num(r.views), streams: num(r.streams),
+          saves: num(r.saves), source: "autopilote" });
+    }
+    for (const c of (state && state.contents) || []) {
+      if (num(c.views) > 0) out.push({ trackId: c.trackId, platform: c.platform || "", angle: c.hook || "",
+        date: c.date || "", time: c.time || "", views: num(c.views), streams: num(c.clicks),
+        saves: num(c.saves), source: "contenu" });
+    }
+    return out;
+  }
+  const timeBucket = time => {
+    const m = String(time || "").match(/(\d{1,2})\s*h/);
+    if (!m) return "";
+    const h = Number(m[1]);
+    return h < 11 ? "matin (avant 11h)" : h < 15 ? "midi (11h-15h)" : h < 18 ? "après-midi (15h-18h)"
+      : h < 22 ? "soirée (18h-22h)" : "nuit (après 22h)";
+  };
+  function resultGroups(results, keyFn) {
+    const groups = {};
+    for (const r of results) {
+      const key = keyFn(r); if (!key) continue;
+      groups[key] = groups[key] || { key, count: 0, views: 0, streams: 0, saves: 0 };
+      groups[key].count++; groups[key].views += r.views;
+      groups[key].streams += r.streams; groups[key].saves += r.saves;
+    }
+    return Object.values(groups).map(g => Object.assign({}, g, {
+      averageViews: Math.round(g.views / g.count),
+      score: Math.round(g.views / g.count + (g.saves / g.count) * 20 + (g.streams / g.count) * 5)
+    })).sort((a, b) => b.score - a.score || b.count - a.count);
+  }
+  /* Apprentissage par les chiffres réels saisis. Sans saisie : aucun gagnant
+     inventé, les réglages de départ V5 sont étiquetés « de départ ». */
+  function autopilotLearning(state) {
+    const results = measuredResults(state || {});
+    const byPlatform = resultGroups(results, r => r.platform);
+    const byAngle = resultGroups(results, r => r.angle);
+    const byTime = resultGroups(results, r => timeBucket(r.time));
+    const byTrack = resultGroups(results, r => r.trackId);
+    const proof = g => g ? g.count + " publication(s) mesurée(s), " + g.views + " vues au total, " +
+      g.averageViews + " vues en moyenne, " + g.saves + " sauvegarde(s), " + g.streams + " écoute(s)/clic(s)" : "";
+    const lessons = [];
+    if (byPlatform[0]) lessons.push("Plateforme gagnante : " + byPlatform[0].key + " — " + proof(byPlatform[0]) + ".");
+    if (byAngle[0]) lessons.push("Accroche/angle gagnant : " + byAngle[0].key + " — " + proof(byAngle[0]) + ".");
+    if (byTime[0]) lessons.push("Créneau gagnant : " + byTime[0].key + " — " + proof(byTime[0]) + ".");
+    return {
+      measured: results.length, byPlatform, byAngle, byTime, byTrack, lessons,
+      bestPlatform: byPlatform[0] || null, bestAngle: byAngle[0] || null,
+      bestTime: byTime[0] || null, bestTrack: byTrack[0] || null,
+      hasData: results.length > 0,
+      defaultsLabel: results.length ? "" :
+        "Aucun chiffre saisi pour l'instant : réglages de départ V5 (TikTok 50 % / Shorts 30 % / Reels 20 %, horaires conseillés). Saisis les vues/écoutes/saves après publication et l'autopilote recalculera avec la preuve chiffrée."
+    };
+  }
+  /* Titre focus du jour : règles explicables, rotation anti-répétition.
+     En cours de traitement = pas encore promouvable. Sans lien HyperFollow,
+     un titre n'est choisi que s'il n'existe aucune alternative avec lien. */
+  function focusTrack(state, today, options) {
+    const o = options || {}, history = o.history || autopilotHistory(state || {});
+    const learning = autopilotLearning(state || {});
+    const trackAvg = {};
+    for (const g of learning.byTrack) trackAvg[g.key] = g;
+    let candidates = promotableTracks(state || {});
+    const withLink = candidates.filter(t => String(t.hyperfollow || "").trim());
+    if (withLink.length) candidates = withLink;
+    const scored = candidates.map(track => {
+      const vis = visibilityScore(track, state || {}, today);
+      const comp = trackCompleteness(track);
+      const recent = history.filter(h => h.trackId === track.id && h.date && h.date <= today)
+        .sort((a, b) => String(b.date).localeCompare(String(a.date)))[0];
+      let rotationPenalty = 0, rotationNote = "pas poussé récemment";
+      if (recent) {
+        const age = daysBetween(recent.date, today);
+        rotationPenalty = age <= 1 ? 35 : age <= 3 ? 22 : age <= 7 ? 12 : age <= 14 ? 5 : 0;
+        rotationNote = "poussé il y a " + age + " jour(s)" + (rotationPenalty ? " : rotation, on laisse respirer" : "");
+      }
+      const measured = trackAvg[track.id];
+      const statsBonus = measured ? clamp(Math.round(Math.log10(measured.averageViews + 1) * 6), 0, 18) : 0;
+      const linkBonus = String(track.hyperfollow || "").trim() ? 15 : 0;
+      const score = Math.round(vis.total * 0.6 + comp.percent * 0.25 + linkBonus + statsBonus - rotationPenalty);
+      const reasons = [
+        "Potentiel de visibilité " + vis.total + "/100 (" + vis.verdict + ")",
+        "Fiche complétée à " + comp.percent + " %",
+        linkBonus ? "Lien HyperFollow réel présent : la vidéo peut convertir en écoutes"
+          : "Attention : pas de lien HyperFollow, pack bloqué tant qu'il n'est pas collé dans Connexions",
+        measured ? "Chiffres réels saisis : " + measured.count + " publication(s), " + measured.averageViews + " vues en moyenne"
+          : "Aucun chiffre saisi pour ce titre : choix sur liens, complétude et récence, pas sur des vues inventées",
+        "Rotation : " + rotationNote
+      ];
+      return { track, score, reasons, visibility: vis, completeness: comp,
+        parts: { visibility: vis.total, completeness: comp.percent, linkBonus, statsBonus, rotationPenalty } };
+    }).sort((a, b) => b.score - a.score ||
+      (num(a.track.catalogRank) || 9999) - (num(b.track.catalogRank) || 9999) ||
+      String(a.track.title || "").localeCompare(String(b.track.title || "")));
+    return scored[0] || null;
+  }
+  /* Angle du jour : rotation déterministe, jamais le même que la veille,
+     angle gagnant appris favorisé sauf s'il vient d'être utilisé. */
+  function chooseAngle(state, track, date, options) {
+    const o = options || {}, history = o.history || autopilotHistory(state || {});
+    const previous = [...history].filter(h => h.date && h.date < date && h.angle)
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)))[0];
+    const learning = autopilotLearning(state || {});
+    const seed = dateSeed(date) + (num(track && track.catalogRank) || 0) + num(o.seed);
+    let angle = PRO_ANGLES[Math.abs(seed) % PRO_ANGLES.length];
+    let reason = "rotation des angles pro (jamais deux fois le même de suite)";
+    if (learning.bestAngle && PRO_ANGLES.includes(learning.bestAngle.key) &&
+        learning.bestAngle.count >= 2 && (!previous || previous.angle !== learning.bestAngle.key) && !o.seed) {
+      angle = learning.bestAngle.key;
+      reason = "angle gagnant appris de tes chiffres (" + learning.bestAngle.count +
+        " publication(s), " + learning.bestAngle.averageViews + " vues en moyenne)";
+    }
+    if (previous && angle === previous.angle) {
+      angle = PRO_ANGLES[(PRO_ANGLES.indexOf(angle) + 1) % PRO_ANGLES.length];
+      reason = "l'angle de la veille (« " + previous.angle + " ») est évité : rotation";
+    }
+    return { angle, reason, previousAngle: previous ? previous.angle : "" };
+  }
+  function angleHook(track, angle, seed) {
+    const t = track || {}, title = t.title || "ce titre", artist = t.artist || "Eric James";
+    const mood = t.mood || "bonne humeur", genre = t.genre || "musique";
+    const story = String(t.story || "").trim().replace(/\s+/g, " ").slice(0, 90).replace(/[.!?…]+$/, "");
+    const variants = {
+      "Histoire du titre": story ? [story + ". C'est de ça que parle « " + title + " ».",
+        "Derrière « " + title + " », il y a une vraie histoire. Écoute le refrain."]
+        : ["« " + title + " » de " + artist + " : le refrain d'abord, l'histoire juste après.",
+           "Ce titre est né d'un moment de vie. Voilà le passage qui le raconte le mieux."],
+      "Performance": ["Je chante « " + title + " » en direct, sans filtre. Tu restes jusqu'au refrain ?",
+        "Performance brute : « " + title + " », " + artist + ". Le meilleur passage dès le début."],
+      "Moment fort": ["Le moment fort de « " + title + " », dès la première seconde. Pas d'intro lente.",
+        "3 secondes pour décider : voilà le passage de « " + title + " » qui reste en tête."],
+      "Personnalité de l'artiste": ["Moi c'est " + artist + ". Et ça, c'est mon refrain du moment : « " + title + " ».",
+        "Derrière " + artist + ", il y a des centaines de titres. Celui-ci, c'est « " + title + " »."],
+      "Coulisses": ["Coulisses : comment « " + title + " » a été créé, puis le refrain en entier.",
+        "Avant la sortie, après la création : les coulisses de « " + title + " »."],
+      "Défi / son à réutiliser": ["Utilise ce son : « " + title + " » de " + artist + ". Montre ta version en commentaire.",
+        "Défi du jour : danse ou chante sur « " + title + " » et identifie-moi."]
+    };
+    const list = variants[angle] || variants["Moment fort"];
+    return list[Math.abs(num(seed)) % list.length];
+  }
+  /* Pack autopilote prêt à publier. Refus explicite sans lien réel :
+     promouvoir sans lien d'écoute gaspille la publication. */
+  function autopilotPack(track, platform, angle, options) {
+    const o = options || {}, t = track || {};
+    const link = String(t.hyperfollow || "").trim();
+    if (!link) return { ok: false, platform, angle,
+      error: "Pack refusé : aucun lien HyperFollow réel pour « " + (t.title || "ce titre") +
+        " ». Colle-le d'abord dans Connexions (copié depuis DistroKid), sinon la vidéo ne peut pas convertir en écoutes." };
+    const hook = angleHook(t, angle, o.seed);
+    const tagList = [...new Set([hashtag(t.artist || "Eric James"), hashtag(t.genre || "musique"),
+      hashtag(t.mood || "bonne humeur"), "#nouveautemusicale"])]
+      .filter(x => x.length > 1).slice(0, 4);
+    const platformTag = platform === "TikTok" ? "#tiktokmusique"
+      : platform === "YouTube Shorts" ? "#shorts" : platform === "Instagram Reels" ? "#reelsmusique" : "#musique";
+    const tags = [...tagList.slice(0, 4), platformTag].join(" ");
+    const keywords = [t.title || "", t.artist || "", t.genre || "", t.mood || "", angle]
+      .map(s => String(s).trim()).filter(Boolean);
+    const caption = hook + "\n« " + (t.title || "") + " » — " + (t.artist || "") +
+      "\nTu l'écoutes en boucle ou tu passes ? Dis-moi en commentaire 👇" +
+      "\nÉcoute complète : " + link + "\n" + tags;
+    const pack = { ok: true, platform, angle, hook, onScreenText: hook, caption, hashtags: tags,
+      keywords, link, time: o.time || proSchedule(platform, o.date),
+      weight: (AUTOPILOT_PLATFORMS.find(p => p.platform === platform) || {}).weight || null,
+      checklist: null };
+    pack.checklist = packChecklist(t, { captions: { main: caption } }, o.checked || {});
+    pack.copyText = caption;
+    return pack;
+  }
+  /* File de publication par canal, statuts honnêtes. */
+  function publicationQueue(plan, autoPublish) {
+    if (!plan || !plan.focus) return [];
+    const byPlatform = {};
+    for (const p of plan.packs || []) byPlatform[p.platform] = p;
+    return PUBLICATION_CHANNELS.map(ch => {
+      let pack = byPlatform[ch.platform];
+      if (!pack && (ch.channel === "facebook" || ch.channel === "threads")) {
+        const base = byPlatform["Instagram Reels"] || (plan.packs || [])[0];
+        pack = base && base.ok ? Object.assign({}, base, { platform: ch.platform }) : base;
+      }
+      const status = !autoPublish ? { key: "paused", label: "Mode auto en pause : publication manuelle en 1 tap" }
+        : ch.autoVia ? { key: "ready_auto", label: "Prêt à publier auto via Muse" }
+        : { key: "waiting_connection", label: "En attente de connexion auto : publication manuelle en 1 tap" };
+      return { channel: ch.channel, label: ch.label, platform: ch.platform, autoVia: ch.autoVia,
+        note: ch.note, status: status.key, statusLabel: status.label,
+        date: plan.date, trackId: plan.focus.track.id, title: plan.focus.track.title || "",
+        artist: plan.focus.track.artist || "", angle: plan.angle.angle,
+        packOk: !!(pack && pack.ok), packError: pack && !pack.ok ? pack.error : "",
+        caption: pack && pack.ok ? pack.caption : "", link: pack && pack.ok ? pack.link : "",
+        time: pack && pack.ok ? pack.time : "" };
+    });
+  }
+  /* Plan du jour complet + file 7 jours simulée sans répétition immédiate. */
+  function autopilotPlan(state, today, options) {
+    const o = options || {}, s = state || {};
+    const ap = s.autopilot || {};
+    const autoPublish = ap.autoPublish !== false;
+    const learning = autopilotLearning(s);
+    const focus = focusTrack(s, today, o);
+    if (!focus) return { date: today, focus: null, packs: [], queue7: [], journal: [],
+      learning, autoPublish, publicationQueue: [],
+      error: "Aucun titre promouvable : ajoute un titre ou attends la fin du traitement DistroKid." };
+    const angleInfo = chooseAngle(s, focus.track, today, { seed: num(ap.angleSeed) });
+    const packs = AUTOPILOT_PLATFORMS.map((p, i) => {
+      const seed = num((ap.angleSeeds || {})[today + "|" + p.platform]) + i;
+      const angle = seed && num((ap.angleSeeds || {})[today + "|" + p.platform])
+        ? PRO_ANGLES[(PRO_ANGLES.indexOf(angleInfo.angle) + seed) % PRO_ANGLES.length]
+        : angleInfo.angle;
+      return autopilotPack(focus.track, p.platform, angle,
+        { seed, date: today, checked: (s.packChecks || {})[focus.track.id] || {} });
+    });
+    const journal = [
+      "Titre focus : « " + (focus.track.title || "") + " » — " + (focus.track.artist || "") +
+        " (score autopilote " + focus.score + "). " + focus.reasons.join(" · ") + ".",
+      "Angle : " + angleInfo.angle + " — " + angleInfo.reason + ".",
+      learning.hasData
+        ? "Plateformes : pondération de départ TikTok 50 % / Shorts 30 % / Reels 20 %, corrigée par tes chiffres. " +
+          learning.lessons.join(" ")
+        : "Plateformes : " + learning.defaultsLabel,
+      autoPublish
+        ? "Publication automatique activée (ton choix) : Instagram, Facebook et Threads prêts à partir via Muse ; TikTok et YouTube en 1 tap tant qu'aucune connexion de publication gratuite n'est branchée. La PWA seule ne publie rien et ne stocke aucune clé."
+        : "Publication automatique en pause : tout est préparé, chaque publication part en 1 tap par toi."
+    ];
+    const queue7 = [];
+    const simulated = [...autopilotHistory(s)];
+    for (let i = 0; i < 7; i++) {
+      const date = addDays(today, i);
+      const f = i === 0 ? focus : focusTrack(s, date, { history: simulated });
+      if (!f) break;
+      const a = i === 0 ? angleInfo : chooseAngle(s, f.track, date, { history: simulated });
+      const platform = PRO_PLATFORM_PATTERN[i % PRO_PLATFORM_PATTERN.length];
+      queue7.push({ date, trackId: f.track.id, title: f.track.title || "", artist: f.track.artist || "",
+        platform, angle: a.angle, time: proSchedule(platform, date), score: f.score,
+        reason: f.reasons[0] + " · angle " + a.angle + " (" + a.reason + ")" });
+      simulated.push({ date, trackId: f.track.id, angle: a.angle });
+    }
+    const plan = { date: today, focus, angle: angleInfo, packs, queue7, journal,
+      learning, autoPublish };
+    plan.publicationQueue = publicationQueue(plan, autoPublish);
+    return plan;
+  }
+  /* ---------- V6 : veille opportunités (sources officielles gratuites) ----------
+     Liens vérifiés par recherche web le 2026-12-29. Aucune deadline inventée :
+     quand la date dépend de la sortie ou de la source, c'est écrit tel quel.
+     Coût > 0 € = opportunité écartée automatiquement. */
+  const OPPORTUNITIES = [
+    { id: "spotify-pitch", title: "Pitch éditorial Spotify for Artists",
+      source: "Spotify for Artists (officiel)", url: "https://artists.spotify.com/",
+      sourceUrl: "https://support.spotify.com/td-fr/artists/article/pitching-music-and-videos-to-playlist-editors/",
+      cost: 0, relevance: 5, effort: 2, delay: 3,
+      deadline: "Au moins 7 jours avant la sortie (règle officielle Spotify) ; la date exacte dépend de ta prochaine sortie",
+      action: "Ouvre Spotify for Artists, Musique > À venir, choisis le titre inédit et remplis le pitch (texte prêt dans Titres). Un titre pitché au moins 7 jours avant entre aussi dans le Radar des sorties de tes abonnés. Aucun placement garanti.",
+      trackKind: "nextRelease" },
+    { id: "distrokid-hyperfollow", title: "HyperFollow : lien unique de conversion",
+      source: "DistroKid (officiel)", url: "https://distrokid.com/hyperfollow/",
+      sourceUrl: "https://distrokid.com/free-goodies",
+      cost: 0, relevance: 5, effort: 1, delay: 5,
+      deadline: "À vérifier sur la source (pas de date limite annoncée)",
+      action: "Récupère le HyperFollow du titre focus, colle-le dans Connexions et mets-le en bio partout : c'est le maillon vidéo → écoute.",
+      trackKind: "focus" },
+    { id: "distrokid-spotlight-wheel", title: "Playlist Spotlight + Wheel of Playlist DistroKid",
+      source: "DistroKid Goodies (officiel)", url: "https://distrokid.com/goodies/",
+      sourceUrl: "https://support.distrokid.com/hc/fr/articles/4712724929427-Goodies-DistroKid-Bien-plus-que-de-la-distribution",
+      cost: 0, relevance: 4, effort: 1, delay: 4,
+      deadline: "À vérifier sur la source (rotations selon DistroKid, aucune date inventée ici)",
+      action: "Dans les outils promo DistroKid, propose le titre focus à Playlist Spotlight (vote) et tourne la Wheel of Playlist. Gratuit pour les membres, aucun placement garanti.",
+      trackKind: "focus" },
+    { id: "distrokid-mini-canvas", title: "Mini Video, Canvas Spotify et Carte Promo",
+      source: "DistroKid Goodies (officiel)", url: "https://distrokid.com/goodies/",
+      sourceUrl: "https://distrokid.com/free-goodies",
+      cost: 0, relevance: 4, effort: 2, delay: 5,
+      deadline: "À vérifier sur la source (pas de date limite annoncée)",
+      action: "Génère la Mini Video officielle (son nommé artiste + titre, réutilisable), le Canvas vertical Spotify et une Carte Promo pour le titre focus.",
+      trackKind: "focus" },
+    { id: "tiktok-artists", title: "TikTok for Artists : compte artiste certifié + stats",
+      source: "TikTok / aide DistroKid (officiel)", url: "https://artists.tiktok.com",
+      sourceUrl: "https://support.distrokid.com/hc/fr/articles/41940241945875-Obtenir-l-acc%C3%A8s-%C3%A0-TikTok-for-Artists",
+      cost: 0, relevance: 5, effort: 3, delay: 2,
+      deadline: "À vérifier sur la source (demande de compte artiste, délai de réponse selon TikTok)",
+      action: "Demande le compte artiste certifié dans l'application TikTok (Profil > TikTok Studio > Centre des artistes), puis relie TikTok for Artists pour les stats par titre. TikTok est ta plateforme dominante : c'est le canal n°1.",
+      trackKind: "focus" },
+    { id: "youtube-artists", title: "YouTube pour les artistes : chaîne d'artiste officielle",
+      source: "YouTube for Artists (officiel)", url: "https://artists.youtube/intl/fr_ALL/resources/channel-optimization/",
+      sourceUrl: "https://artists.youtube/intl/fr_ALL/resources/channel-optimization/",
+      cost: 0, relevance: 4, effort: 3, delay: 2,
+      deadline: "À vérifier sur la source (éligibilité et demande via le distributeur)",
+      action: "Vérifie l'éligibilité à la chaîne d'artiste officielle (titres officiels fournis par DistroKid) et demande-la via DistroKid si ce n'est pas fait ; Shorts réguliers sur le titre focus en attendant.",
+      trackKind: "focus" },
+    { id: "instagram-audio", title: "Instagram : audio officiel dans les Reels + lien en bio",
+      source: "Instagram (officiel)", url: "https://www.instagram.com/",
+      sourceUrl: "https://www.instagram.com/",
+      cost: 0, relevance: 4, effort: 1, delay: 5,
+      deadline: "À vérifier sur la source (pas de date limite annoncée)",
+      action: "Publie le Reel du jour avec l'audio officiel du titre (bibliothèque musicale Instagram, livrée par DistroKid) et le HyperFollow en bio, pour que le son soit réutilisable et cliquable.",
+      trackKind: "focus" },
+    { id: "deezer-apple-artists", title: "Deezer for Creators + Apple Music for Artists",
+      source: "Deezer / Apple (officiels)", url: "https://creators.deezer.com/",
+      sourceUrl: "https://artists.apple.com/",
+      cost: 0, relevance: 3, effort: 2, delay: 3,
+      deadline: "À vérifier sur la source (réclamation des profils artistes)",
+      action: "Réclame/vérifie tes profils Deezer for Creators et Apple Music for Artists pour suivre les écoutes et garder les pages à jour.",
+      trackKind: "focus" }
+  ];
+  /* Score opportunité /100 : pertinence 50, effort faible 25, délai favorable 25.
+     Coût > 0 € : écartée, score 0 (règle 0 € d'Eric-James). */
+  function scoreOpportunity(opp) {
+    const o = opp || {};
+    if (num(o.cost) > 0) return { score: 0, excluded: true,
+      reason: "Écartée : coût de " + num(o.cost) + " €, règle 0 € obligatoire." };
+    const relevance = clamp(num(o.relevance), 0, 5) / 5 * 50;
+    const effort = (5 - clamp(num(o.effort), 0, 5)) / 5 * 25;
+    const delay = clamp(num(o.delay), 0, 5) / 5 * 25;
+    const score = Math.round(relevance + effort + delay);
+    return { score, excluded: false,
+      reason: "Pertinence " + num(o.relevance) + "/5 · coût 0 € · effort " + num(o.effort) +
+        "/5 · délai " + num(o.delay) + "/5 (5 = effet rapide)." };
+  }
+  function opportunityPlan(state, today) {
+    const s = state || {}, statuses = s.opportunityStatus || {};
+    const focus = focusTrack(s, today);
+    const nextRelease = promotableTracks(s).concat(activeTracks(s))
+      .filter(t => t.releaseDate && t.releaseDate >= today)
+      .sort((a, b) => String(a.releaseDate).localeCompare(String(b.releaseDate)))[0] || null;
+    return OPPORTUNITIES.map(opp => {
+      const scored = scoreOpportunity(opp);
+      const track = opp.trackKind === "nextRelease" ? (nextRelease || (focus && focus.track)) : (focus && focus.track);
+      return Object.assign({}, opp, {
+        score: scored.score, excluded: scored.excluded, scoreReason: scored.reason,
+        status: statuses[opp.id] || "à faire",
+        suggestedTrackId: track ? track.id : "",
+        suggestedTrack: track ? "« " + (track.title || "") + " » — " + (track.artist || "") : "aucun titre promouvable pour l'instant",
+        suggestedNote: opp.trackKind === "nextRelease" && !nextRelease
+          ? "Aucune sortie future datée dans le catalogue : le pitch se fera sur la prochaine sortie Suno/DistroKid, au moins 7 jours avant."
+          : "Titre proposé par l'autopilote selon les mêmes règles que le focus du jour."
+      });
+    }).sort((a, b) => b.score - a.score);
+  }
+  /* ---------- V6 : pipeline Suno ----------
+     Prompt prêt à copier, régénérable. Les droits selon l'offre Suno sont un
+     point de contrôle à vérifier par Eric-James : aucune condition commerciale
+     n'est affirmée ici sans sa vérification sur son compte. */
+  const SUNO_ALIASES = ["KarManoX", "SEMPER REX", "S E J", "E J S", "KaorMoniX"];
+  const SUNO_STATUSES = ["idée", "généré", "à retravailler", "prêt DistroKid", "distribué"];
+  function sunoPrompt(idea, seed) {
+    const i = idea || {}, s = Math.abs(num(seed));
+    const alias = i.alias || "KarManoX", genre = i.genre || "pop française entraînante";
+    const mood = i.mood || "joyeuse, lumineuse", theme = i.theme || "profiter de la vie";
+    const angle = i.angle || "Moment fort", language = i.language || "français";
+    const structures = [
+      "[Intro courte] [Couplet 1] [Pré-refrain] [Refrain] [Couplet 2] [Refrain] [Pont] [Refrain final]",
+      "[Refrain d'abord] [Couplet 1] [Refrain] [Couplet 2] [Pont] [Refrain final]",
+      "[Intro chantée] [Couplet 1] [Refrain] [Couplet 2] [Refrain] [Outro en boucle]"
+    ];
+    const hooks = [
+      "Refrain simple et mémorable dès les premières secondes, phrase-titre répétée, facile à chanter en boucle.",
+      "Refrain accrocheur pensé pour un extrait de 7 à 15 secondes : le moment fort arrive tout de suite.",
+      "Refrain lumineux avec une phrase que tout le monde peut reprendre, boucle propre en fin de titre."
+    ];
+    const style = genre + ", ambiance " + mood + ", voix " + language + " claire et naturelle, " +
+      "production propre et moderne, " + hooks[s % hooks.length];
+    const structure = structures[s % structures.length];
+    const lyrics = [
+      "[Couplet 1]", "Parle de : " + theme + " (images concrètes de la vie quotidienne, phrases courtes).",
+      "[Pré-refrain]", "La tension monte vers la phrase-titre.",
+      "[Refrain]", "Phrase-titre répétée, facile à retenir : c'est le passage des clips TikTok/Shorts/Reels.",
+      "[Couplet 2]", "Nouvelle image sur le même thème, angle : " + angle + ".",
+      "[Pont]", "Respiration, puis retour du refrain plus fort.",
+      "[Refrain final]", "Même refrain, énergie maximale, fin en boucle propre."
+    ].join("\n");
+    const full = "Titre de travail : " + (i.title || "à nommer") + " — artiste : " + alias +
+      "\nStyle Suno : " + style + "\nStructure : " + structure +
+      "\nParoles (trame à compléter/régénérer) :\n" + lyrics +
+      "\nAngle de promotion prévu : " + angle + " (clip court dès la sortie, lien HyperFollow en bio).";
+    return { style, structure, lyrics, full, alias, seed: s };
+  }
+  function sunoChecklist(idea, checked) {
+    const done = checked || {}, i = idea || {};
+    const items = [
+      { key: "droits", label: "Droits vérifiés selon ton offre Suno",
+        detail: "Point de contrôle : vérifie sur ton compte Suno que ton offre autorise l'exploitation commerciale/distribution de ce titre avant DistroKid. L'app n'affirme aucune condition à ta place." },
+      { key: "audio", label: "Qualité audio écoutée en entier",
+        detail: "Aucun défaut audible, début propre, refrain fort dès les premières secondes, fin nette." },
+      { key: "pochette", label: "Pochette prête",
+        detail: "Image carrée propre, lisible en miniature, cohérente avec l'identité de " + (i.alias || "l'artiste") + "." },
+      { key: "alias", label: "Titre et artiste cohérents",
+        detail: "Alias choisi parmi " + SUNO_ALIASES.join(", ") + " et orthographe identique partout (Suno, DistroKid, réseaux)." },
+      { key: "paroles", label: "Paroles relues",
+        detail: "Aucune phrase involontaire, phrase-titre claire pour les clips et les sous-titres." },
+      { key: "pitch", label: "Sortie datée pour le pitch Spotify",
+        detail: "Prévoir la livraison DistroKid assez tôt pour pitcher au moins 7 jours avant la sortie." }
+    ].map(item => Object.assign({}, item, { done: !!done[item.key] }));
+    const score = Math.round(items.filter(x => x.done).length / items.length * 100);
+    return { items, score, ready: score === 100,
+      verdict: score === 100 ? "Prêt pour DistroKid après ta validation"
+        : "Checklist à " + score + " % : termine les points ci-dessus avant distribution" };
+  }
+  /* ---------- V6 : économie musique (registre local, aucun chiffre inventé) ---------- */
+  function economySummary(entries) {
+    const list = entries || [];
+    let revenue = 0, cost = 0;
+    const byTrack = {}, byPlatform = {}, byMonth = {};
+    const bucket = (obj, key) => obj[key] = obj[key] || { key, revenue: 0, cost: 0, balance: 0, count: 0 };
+    for (const e of list) {
+      const amount = Math.abs(num(e.amount));
+      const isCost = e.type === "coût" || e.type === "cout";
+      if (isCost) cost += amount; else revenue += amount;
+      const month = String(e.date || "").slice(0, 7) || "sans date";
+      for (const [obj, key] of [[byTrack, e.trackTitle || e.trackId || "Sans titre"],
+          [byPlatform, e.platform || "Autre"], [byMonth, month]]) {
+        const b = bucket(obj, key);
+        if (isCost) b.cost += amount; else b.revenue += amount;
+        b.balance = Math.round((b.revenue - b.cost) * 100) / 100; b.count++;
+      }
+    }
+    const sortRows = obj => Object.values(obj)
+      .map(r => ({ key: r.key, revenue: Math.round(r.revenue * 100) / 100,
+        cost: Math.round(r.cost * 100) / 100, balance: r.balance, count: r.count }))
+      .sort((a, b) => b.balance - a.balance);
+    return { count: list.length,
+      revenue: Math.round(revenue * 100) / 100, cost: Math.round(cost * 100) / 100,
+      balance: Math.round((revenue - cost) * 100) / 100,
+      byTrack: sortRows(byTrack), byPlatform: sortRows(byPlatform),
+      byMonth: sortRows(byMonth).sort((a, b) => String(a.key).localeCompare(String(b.key))),
+      empty: list.length === 0 };
+  }
+  /* Import CSV économie : date,titre,plateforme,type,montant,label
+     (variantes anglaises acceptées). Lignes illisibles comptées, jamais inventées. */
+  function parseEconomyCSV(text, tracks) {
+    const { records } = parseCSV(text);
+    const entries = []; let skipped = 0;
+    const byTitle = {};
+    for (const t of tracks || []) byTitle[normKey(t.title)] = t;
+    for (const r of records) {
+      const get = names => { for (const n of names) if (r[n] != null && String(r[n]).trim() !== "") return String(r[n]).trim(); return ""; };
+      const amountRaw = get(["montant", "amount", "revenu", "revenue"]);
+      const amount = num(amountRaw);
+      const title = get(["titre", "trackTitle", "title", "track"]);
+      if (!amountRaw || !Number.isFinite(amount)) { skipped++; continue; }
+      const typeRaw = normKey(get(["type", "kind"]));
+      const type = typeRaw.includes("cout") || typeRaw.includes("cost") || amount < 0 ? "coût" : "revenu";
+      const track = byTitle[normKey(title)];
+      entries.push({ date: get(["date", "jour"]).slice(0, 10), trackId: track ? track.id : "",
+        trackTitle: track ? track.title : title, platform: get(["plateforme", "platform", "source"]) || "Autre",
+        type, amount: Math.abs(amount), label: get(["label", "libelle", "note", "description"]) });
+    }
+    return { entries, skipped };
+  }
   const api = { CALENDAR, LINK_FIELDS, ALL_LINK_FIELDS, num, clamp, addDays, daysBetween, calendarFor, median, extractScore,
     trackScore, parseCSV, toCSV, buildICS, spotifyPitch, distributorBrief, curatorMessage, socialCaptions,
     creativePrompts, healthScore, diagnostics, nextBestAction, recommendations, winningClip, hookLab, plan28,
@@ -1083,7 +1574,11 @@
     contentPack, learningInsights, publicationCalendar, distrokidQueue, visibilityDashboard,
     SOCIAL_PLATFORMS, CONTENT_ANGLES,
     PRO_STATS, PRO_WEIGHTS, PRO_PLATFORM_PATTERN, PRO_ANGLES, proSchedule, releasePhase,
-    trackLanguage, trackCompleteness, trackProPlan, packChecklist, proGoals, proComparison };
+    trackLanguage, trackCompleteness, trackProPlan, packChecklist, proGoals, proComparison,
+    AUTOPILOT_PLATFORMS, PUBLICATION_CHANNELS, promotableTracks, autopilotHistory, measuredResults,
+    timeBucket, autopilotLearning, focusTrack, chooseAngle, angleHook, autopilotPack,
+    publicationQueue, autopilotPlan, OPPORTUNITIES, scoreOpportunity, opportunityPlan,
+    SUNO_ALIASES, SUNO_STATUSES, sunoPrompt, sunoChecklist, economySummary, parseEconomyCSV };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   root.KMBCore = api;
 })(typeof window !== "undefined" ? window : globalThis);
