@@ -6,7 +6,17 @@ statistiques. Boucle de travail : **1 titre, 4 semaines, 3 extraits testés,
 1 décision**. Aucun faux stream, aucun placement payé garanti, aucun échange
 d'écoutes.
 
-## V6 « Pilote Autonome » (livraison locale, à valider avant déploiement)
+## V6.1 — corrections du test réel du 29 décembre 2026
+
+Angle du jour en source unique par jour + plateforme + titre : packs, file
+7 jours, file par canal et journal des publications portent toujours le même
+angle, y compris après régénération, validation, « Fait / publié » et rotation
+du focus. Carte Autopilote d'Aujourd'hui nommant le titre du jour, opportunité
+HyperFollow ouvrant le lien réel du titre focus, régénération Suno à variation
+visible à chaque clic, checklist « auto ✓ » non barrée. Badge V6.1, cache
+service worker bumpé.
+
+## V6 « Pilote Autonome »
 
 Écran **Autopilote** (bouton 🤖 en haut, carte sur Aujourd'hui ; les 6 écrans
 de navigation sont inchangés). Moteur déterministe 100 % local (JavaScript,

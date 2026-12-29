@@ -70,7 +70,7 @@ textarea{min-height:96px;resize:vertical}
 input[type="checkbox"]{width:26px;height:26px;min-height:26px;accent-color:var(--accent)}
 .check{display:flex;gap:12px;align-items:flex-start;padding:10px 0;border-bottom:1px solid rgba(255,255,255,.07)}
 .check:last-child{border-bottom:none}
-.check.done .check-label{text-decoration:line-through;color:var(--muted)}
+.check.done .check-label{color:var(--text)}
 table{width:100%;border-collapse:collapse;font-size:14px}
 th,td{padding:8px 6px;border-bottom:1px solid rgba(255,255,255,.09);text-align:left;vertical-align:top}
 .table-wrap{overflow-x:auto;max-width:100%}

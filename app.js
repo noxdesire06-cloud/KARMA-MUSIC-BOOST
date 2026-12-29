@@ -241,9 +241,11 @@ function renderToday() {
       <div class="meter"><i style="width:${h.total}%"></i></div>
       <button class="btn primary" data-action="goto" data-screen="pilotage">Ouvrir le Pilotage</button>
     </article>`; })()}
+    ${(() => { const ap = C.autopilotPlan(state, todayISO()); return `
     <article class="card hero">
-      <span class="badge">🤖 Autopilote V6 · Pilote Autonome</span>
+      <span class="badge">🤖 Autopilote V6.1 · Pilote Autonome</span>
       <h3>Plan du jour prêt, publication automatique quand c'est possible</h3>
+      ${ap.focus ? `<p><strong>Titre du jour : « ${esc(ap.focus.track.title || "")} » — ${esc(ap.focus.track.artist || "")}</strong></p>` : ""}`; })()}
       <p class="muted">Titre focus choisi et expliqué, 3 packs prêts, file 7 jours, opportunités gratuites, pipeline Suno et économie — 100 % local, zéro token. Instagram/Facebook/Threads via Muse, TikTok/YouTube en 1 tap.</p>
       <button class="btn primary big-btn" data-action="goto" data-screen="autopilot">Ouvrir l'Autopilote →</button>
     </article>
@@ -954,9 +956,9 @@ function renderAutopilot() {
   /* Instantané du plan pour l'export / le résumé local, sans boucle de rendu. */
   if (plan.focus) {
     const snap = { date: today, focusTitle: plan.focus.track.title || "", artist: plan.focus.track.artist || "",
-      angle: plan.angle.angle, autoPublish: plan.autoPublish, journal: plan.journal,
+      angle: plan.angle.angle, angles: plan.angles, autoPublish: plan.autoPublish, journal: plan.journal,
       queue7: plan.queue7, publicationQueue: plan.publicationQueue.map(q =>
-        ({ channel: q.channel, label: q.label, status: q.status, statusLabel: q.statusLabel, title: q.title })) };
+        ({ channel: q.channel, label: q.label, status: q.status, statusLabel: q.statusLabel, title: q.title, angle: q.angle })) };
     if (JSON.stringify(ap.lastPlan) !== JSON.stringify(snap)) { ap.lastPlan = snap; save(); }
   }
   const opps = C.opportunityPlan(state, today);
@@ -965,7 +967,7 @@ function renderAutopilot() {
   const channelUrl = { tiktok: "https://www.tiktok.com/", youtube: "https://studio.youtube.com/",
     instagram: "https://www.instagram.com/", facebook: "https://www.facebook.com/", threads: "https://www.threads.net/" };
   $("#screen-autopilot").innerHTML = `
-    <h1>Autopilote <span class="version-badge">V6</span></h1>
+    <h1>Autopilote <span class="version-badge">V6.1</span></h1>
     <p class="muted">Pilote autonome 100 % local : plan du jour, packs prêts, rotation, apprentissage,
     veille opportunités, pipeline Suno et économie — <strong>zéro token Muse, zéro serveur, 0 €</strong>.
     Aucun faux stream, aucun chiffre inventé.</p>
@@ -989,7 +991,7 @@ function renderAutopilot() {
     <article class="card hero">
       <span class="badge">Titre focus du jour · score autopilote ${plan.focus.score}</span>
       <h3>« ${esc(plan.focus.track.title || "")} » <span class="muted">— ${esc(plan.focus.track.artist || "")}</span></h3>
-      <p class="muted small">Angle : <strong>${esc(plan.angle.angle)}</strong> (${esc(plan.angle.reason)}) ·
+      <p class="muted small">Angles du jour : <strong>${Object.entries(plan.angles || {}).map(([pf, a]) => esc(pf) + " « " + esc(a) + " »").join(" · ")}</strong> (${esc(plan.angle.reason)}) ·
       ${esc(plan.focus.track.status || "")}${plan.focus.track.releaseDate ? " · sortie " + fmtDate(plan.focus.track.releaseDate) : ""}</p>
       <ul class="reco-list">${plan.focus.reasons.map(r => `<li>${esc(r)}</li>`).join("")}</ul>
       ${plan.focus.track.hyperfollow ? `<p class="muted small">Lien réel : <a href="${esc(plan.focus.track.hyperfollow)}" target="_blank" rel="noopener">${esc(plan.focus.track.hyperfollow)}</a></p>` : ""}
@@ -1093,7 +1095,7 @@ function renderAutopilot() {
       <p>${esc(o.action)}</p>
       <p class="muted small">Titre à proposer : <strong>${esc(o.suggestedTrack)}</strong><br>${esc(o.suggestedNote)}</p>
       <div class="row">
-        <a class="btn primary" href="${esc(o.url)}" target="_blank" rel="noopener">Ouvrir la source</a>
+        <a class="btn primary" href="${esc(o.openUrl || o.url)}" target="_blank" rel="noopener">${esc(o.openLabel || "Ouvrir la source")}</a>
         <a class="btn" href="${esc(o.sourceUrl)}" target="_blank" rel="noopener">Lire la règle officielle</a>
       </div>
       <div class="row" role="group" aria-label="Statut opportunité">
@@ -1514,19 +1516,26 @@ document.addEventListener("click", async e => {
         if (!caption) return toast("Pack bloqué : lien manquant, voir Connexions.");
         await shareText("« " + (plan.focus.track.title || "") + " » — " + (plan.focus.track.artist || ""), caption);
       } else if (a === "autopilot-regen-angle") {
-        const k = todayISO() + "|" + platform;
+        const k = todayISO() + "|" + platform + "|" + plan.focus.track.id;
         state.autopilot.angleSeeds[k] = (state.autopilot.angleSeeds[k] || 0) + 1;
-        save(); renderAutopilot(); toast("Nouvel angle généré pour " + platform + " ↻");
+        save();
+        const newPlan = C.autopilotPlan(state, todayISO());
+        const newAngle = (newPlan.angles || {})[platform] || "";
+        renderAutopilot();
+        toast("Nouvel angle " + platform + " : « " + newAngle + " » ↻ packs, files et journal synchronisés");
       } else if (a === "autopilot-validate") {
         state.autopilot.validated[autopilotKey(plan, platform)] = true; save(); renderAutopilot();
-        toast("Pack " + platform + " validé ✓");
+        toast("Pack " + platform + " validé ✓ angle « " + ((pack && pack.angle) || plan.angle.angle) + " »");
       } else if (a === "autopilot-done") {
         const channel = btn.dataset.channel || platform;
+        /* Angle journalisé = angle du pack/de la file de CE canal, jamais
+           l'angle de base : c'est celui qui a été régénéré et validé. */
+        const doneAngle = (pack && pack.angle) || (plan.angles || {})[platform] || plan.angle.angle;
         state.autopilot.done[autopilotKey(plan, platform)] = true;
-        state.autopilot.history.push({ date: todayISO(), trackId: plan.focus.track.id, angle: plan.angle.angle });
+        state.autopilot.history.push({ date: todayISO(), trackId: plan.focus.track.id, angle: doneAngle });
         state.publicationLog.push({ id: uid(), date: todayISO(), channel, platform,
           trackId: plan.focus.track.id, title: plan.focus.track.title || "",
-          angle: plan.angle.angle, status: "publié" });
+          angle: doneAngle, status: "publié" });
         save(); renderAutopilot();
         toast("Publication journalisée ✓ saisis ses chiffres dans Apprentissage quand ils arrivent");
       } else if (a === "autopilot-copy-claude") {

@@ -1304,7 +1304,7 @@
       return { channel: ch.channel, label: ch.label, platform: ch.platform, autoVia: ch.autoVia,
         note: ch.note, status: status.key, statusLabel: status.label,
         date: plan.date, trackId: plan.focus.track.id, title: plan.focus.track.title || "",
-        artist: plan.focus.track.artist || "", angle: plan.angle.angle,
+        artist: plan.focus.track.artist || "", angle: pack && pack.angle ? pack.angle : plan.angle.angle,
         packOk: !!(pack && pack.ok), packError: pack && !pack.ok ? pack.error : "",
         caption: pack && pack.ok ? pack.caption : "", link: pack && pack.ok ? pack.link : "",
         time: pack && pack.ok ? pack.time : "" };
@@ -1321,18 +1321,27 @@
       learning, autoPublish, publicationQueue: [],
       error: "Aucun titre promouvable : ajoute un titre ou attends la fin du traitement DistroKid." };
     const angleInfo = chooseAngle(s, focus.track, today, { seed: num(ap.angleSeed) });
+    /* Source unique de vérité de l'angle, par jour + plateforme + titre focus :
+       angle de base du jour, décalé du nombre de régénérations de CETTE
+       plateforme. Packs, file 7 jours, file par canal et journal lisent tous
+       cette même table — jamais un angle recalculé ailleurs. */
+    const angles = {};
+    const regenOf = platform =>
+      Math.abs(num((ap.angleSeeds || {})[today + "|" + platform + "|" + focus.track.id]));
+    for (const p of AUTOPILOT_PLATFORMS) {
+      angles[p.platform] = PRO_ANGLES[(PRO_ANGLES.indexOf(angleInfo.angle) + regenOf(p.platform)) % PRO_ANGLES.length];
+    }
     const packs = AUTOPILOT_PLATFORMS.map((p, i) => {
-      const seed = num((ap.angleSeeds || {})[today + "|" + p.platform]) + i;
-      const angle = seed && num((ap.angleSeeds || {})[today + "|" + p.platform])
-        ? PRO_ANGLES[(PRO_ANGLES.indexOf(angleInfo.angle) + seed) % PRO_ANGLES.length]
-        : angleInfo.angle;
-      return autopilotPack(focus.track, p.platform, angle,
-        { seed, date: today, checked: (s.packChecks || {})[focus.track.id] || {} });
+      const regen = regenOf(p.platform);
+      return autopilotPack(focus.track, p.platform, angles[p.platform],
+        { seed: regen + i, date: today, checked: (s.packChecks || {})[focus.track.id] || {} });
     });
     const journal = [
       "Titre focus : « " + (focus.track.title || "") + " » — " + (focus.track.artist || "") +
         " (score autopilote " + focus.score + "). " + focus.reasons.join(" · ") + ".",
-      "Angle : " + angleInfo.angle + " — " + angleInfo.reason + ".",
+      "Angles du jour (même source pour packs, files et journal) : " +
+        AUTOPILOT_PLATFORMS.map(p => p.platform + " « " + angles[p.platform] + " »").join(" · ") +
+        " — base : " + angleInfo.reason + ". Régénérer un pack décale uniquement l'angle de sa plateforme, partout à la fois.",
       learning.hasData
         ? "Plateformes : pondération de départ TikTok 50 % / Shorts 30 % / Reels 20 %, corrigée par tes chiffres. " +
           learning.lessons.join(" ")
@@ -1347,14 +1356,18 @@
       const date = addDays(today, i);
       const f = i === 0 ? focus : focusTrack(s, date, { history: simulated });
       if (!f) break;
-      const a = i === 0 ? angleInfo : chooseAngle(s, f.track, date, { history: simulated });
       const platform = PRO_PLATFORM_PATTERN[i % PRO_PLATFORM_PATTERN.length];
+      /* Jour 0 : l'angle de la file est celui du pack de cette plateforme
+         (table angles ci-dessus), pas l'angle de base non régénéré. */
+      const a = i === 0 ? { angle: angles[platform] || angleInfo.angle, reason: angleInfo.reason }
+        : chooseAngle(s, f.track, date, { history: simulated });
       queue7.push({ date, trackId: f.track.id, title: f.track.title || "", artist: f.track.artist || "",
         platform, angle: a.angle, time: proSchedule(platform, date), score: f.score,
         reason: f.reasons[0] + " · angle " + a.angle + " (" + a.reason + ")" });
       simulated.push({ date, trackId: f.track.id, angle: a.angle });
     }
-    const plan = { date: today, focus, angle: angleInfo, packs, queue7, journal,
+    const plan = { date: today, focus, packs, queue7, journal, angles,
+      angle: Object.assign({}, angleInfo, { angle: angles.TikTok, baseAngle: angleInfo.angle }),
       learning, autoPublish };
     plan.publicationQueue = publicationQueue(plan, autoPublish);
     return plan;
@@ -1444,7 +1457,13 @@
     return OPPORTUNITIES.map(opp => {
       const scored = scoreOpportunity(opp);
       const track = opp.trackKind === "nextRelease" ? (nextRelease || (focus && focus.track)) : (focus && focus.track);
-      return Object.assign({}, opp, {
+      const focusLink = focus && focus.track ? String(focus.track.hyperfollow || "").trim() : "";
+      const open = opp.id === "distrokid-hyperfollow" && focusLink
+        ? { openUrl: focusLink, openLabel: "Ouvrir le HyperFollow du titre focus" }
+        : opp.id === "distrokid-hyperfollow"
+          ? { openUrl: opp.url, openLabel: "Ouvrir la source officielle DistroKid (générique)" }
+          : { openUrl: opp.url, openLabel: "Ouvrir la source" };
+      return Object.assign({}, opp, open, {
         score: scored.score, excluded: scored.excluded, scoreReason: scored.reason,
         status: statuses[opp.id] || "à faire",
         suggestedTrackId: track ? track.id : "",
@@ -1469,25 +1488,46 @@
     const structures = [
       "[Intro courte] [Couplet 1] [Pré-refrain] [Refrain] [Couplet 2] [Refrain] [Pont] [Refrain final]",
       "[Refrain d'abord] [Couplet 1] [Refrain] [Couplet 2] [Pont] [Refrain final]",
-      "[Intro chantée] [Couplet 1] [Refrain] [Couplet 2] [Refrain] [Outro en boucle]"
+      "[Intro chantée] [Couplet 1] [Refrain] [Couplet 2] [Refrain] [Outro en boucle]",
+      "[Couplet parlé-chanté] [Refrain] [Couplet 2] [Refrain] [Break dansant] [Refrain final en chœur]"
     ];
     const hooks = [
       "Refrain simple et mémorable dès les premières secondes, phrase-titre répétée, facile à chanter en boucle.",
       "Refrain accrocheur pensé pour un extrait de 7 à 15 secondes : le moment fort arrive tout de suite.",
-      "Refrain lumineux avec une phrase que tout le monde peut reprendre, boucle propre en fin de titre."
+      "Refrain lumineux avec une phrase que tout le monde peut reprendre, boucle propre en fin de titre.",
+      "Refrain en question-réponse, fait pour les commentaires et les duos sur les réseaux."
     ];
-    const style = genre + ", ambiance " + mood + ", voix " + language + " claire et naturelle, " +
-      "production propre et moderne, " + hooks[s % hooks.length];
+    /* Variation visible à chaque régénération : énergie, voix et arrangement
+       tournent à chaque graine, pas seulement la structure. */
+    const energies = ["énergie solaire qui monte", "groove dansant immédiat",
+      "douceur lumineuse puis explosion au refrain", "pulsation festive de soirée",
+      "intimité chaleureuse, refrain en chœur", "élan joyeux façon hymne d'été"];
+    const voices = ["voix claire et naturelle", "voix souriante et proche",
+      "voix puissante sur le refrain", "voix douce, chœurs d'amis au refrain",
+      "voix rythmée, presque parlée sur les couplets", "voix cristalline, harmonies légères"];
+    const arrangements = ["production propre et moderne", "guitares acoustiques et claps",
+      "synthés lumineux et basse ronde", "piano, cordes légères et beat pop",
+      "percussions organiques et cuivres discrets", "ukulele, shaker et claps de foule"];
+    const style = genre + ", ambiance " + mood + ", " + voices[s % voices.length] + " en " + language + ", " +
+      arrangements[s % arrangements.length] + ", " + energies[s % energies.length] + ", " +
+      hooks[s % hooks.length];
     const structure = structures[s % structures.length];
+    const openings = [
+      "Ouvre sur une image concrète de la vie quotidienne, phrases courtes.",
+      "Ouvre directement sur la phrase-titre, comme un slogan qu'on retient.",
+      "Ouvre par une question à l'auditeur, réponse dans le refrain.",
+      "Ouvre sur un petit moment de bonheur, très visuel, parfait en clip."
+    ];
     const lyrics = [
-      "[Couplet 1]", "Parle de : " + theme + " (images concrètes de la vie quotidienne, phrases courtes).",
+      "[Couplet 1]", "Parle de : " + theme + ". " + openings[s % openings.length],
       "[Pré-refrain]", "La tension monte vers la phrase-titre.",
       "[Refrain]", "Phrase-titre répétée, facile à retenir : c'est le passage des clips TikTok/Shorts/Reels.",
       "[Couplet 2]", "Nouvelle image sur le même thème, angle : " + angle + ".",
       "[Pont]", "Respiration, puis retour du refrain plus fort.",
-      "[Refrain final]", "Même refrain, énergie maximale, fin en boucle propre."
+      "[Refrain final]", "Même refrain, énergie maximale (" + energies[s % energies.length] + "), fin en boucle propre."
     ].join("\n");
-    const full = "Titre de travail : " + (i.title || "à nommer") + " — artiste : " + alias +
+    const full = "Variante n° " + (s + 1) + " (régénère pour une autre énergie/structure)\n" +
+      "Titre de travail : " + (i.title || "à nommer") + " — artiste : " + alias +
       "\nStyle Suno : " + style + "\nStructure : " + structure +
       "\nParoles (trame à compléter/régénérer) :\n" + lyrics +
       "\nAngle de promotion prévu : " + angle + " (clip court dès la sortie, lien HyperFollow en bio).";
