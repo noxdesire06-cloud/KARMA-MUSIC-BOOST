@@ -57,11 +57,11 @@ class TestFiles(unittest.TestCase):
         self.assertEqual(html.count("data-screen="), 6)
 
     def test_v5_marker_and_cache_bump(self):
-        self.assertIn("V6", read("index.html"))
+        self.assertIn("V6.1", read("index.html"))
         self.assertIn("version-badge", read("index.html"))
         self.assertIn("Pilotage", read("index.html"))
         self.assertIn("Connexions", read("index.html"))
-        self.assertIn('CACHE = "karma-music-boost-v6-autopilote"', read("sw.js"))
+        self.assertIn('CACHE = "karma-music-boost-v6-1-autopilote"', read("sw.js"))
         app = read("app.js")
         for token in ["renderPilotage", "healthScore", "nextBestAction", "recommendations",
                       "hookLab", "plan28", "regen-hooks", "copy-hook", "start-plan",
@@ -1090,3 +1090,108 @@ class TestV6Autopilot(unittest.TestCase):
         self.assertIn("« Soleil »", out.stdout)
         self.assertIn("Publication automatique : ACTIVÉE", out.stdout)
         self.assertIn("12,50 €", out.stdout)
+
+
+class TestV61Fixes(unittest.TestCase):
+    """V6.1 : angle synchronisé partout, Suno visible, carte du jour, liens."""
+
+    def run_node(self, script):
+        out = subprocess.run(["node", "-e", script], capture_output=True, text=True, cwd=ROOT)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout.strip().splitlines()[-1])
+
+    def test_angle_sync_after_regen_done_and_rotation(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const mk = (id, rank) => ({id, title:'Titre '+id, artist:'KarManoX',
+            status:'Sorti (catalogue)', catalogRank:rank, genre:'pop', mood:'joyeuse',
+            hyperfollow:'https://distrokid.com/hyperfollow/x/'+id});
+          const state = {tracks:[mk('a',1), mk('b',2), mk('c',3)],
+            contents:[], stats:[], experiments:[],
+            autopilot:{autoPublish:true, angleSeeds:{}, history:[]}};
+          const base = C.autopilotPlan(state, '2026-12-30');
+          const focusId = base.focus.track.id;
+          /* Régénération TikTok + Reels, comme les clics du test réel. */
+          state.autopilot.angleSeeds['2026-12-30|TikTok|'+focusId] = 1;
+          state.autopilot.angleSeeds['2026-12-30|Instagram Reels|'+focusId] = 2;
+          const plan = C.autopilotPlan(state, '2026-12-30');
+          const packAngle = pf => plan.packs.find(p=>p.platform===pf).angle;
+          const queueAngle = ch => plan.publicationQueue.find(q=>q.channel===ch).angle;
+          /* « Fait / publié » TikTok : le journal prend l'angle du pack. */
+          const log = [{channel:'tiktok', platform:'TikTok', trackId:focusId,
+            angle:packAngle('TikTok'), status:'publié'}];
+          state.autopilot.history.push({date:'2026-12-30', trackId:focusId,
+            angle:packAngle('TikTok')});
+          const rotated = C.autopilotPlan(state, '2026-12-30');
+          const rPack = pf => rotated.packs.find(p=>p.platform===pf).angle;
+          const rQueue = ch => rotated.publicationQueue.find(q=>q.channel===ch).angle;
+          console.log(JSON.stringify({
+            focus:focusId,
+            regenChanged:packAngle('TikTok')!==base.packs[0].angle,
+            packTikTok:packAngle('TikTok'), queue7:plan.queue7[0].angle,
+            queue7Platform:plan.queue7[0].platform,
+            pubTikTok:queueAngle('tiktok'), pubShorts:queueAngle('youtube'),
+            packShorts:packAngle('YouTube Shorts'),
+            pubInsta:queueAngle('instagram'), pubFb:queueAngle('facebook'),
+            pubThreads:queueAngle('threads'), packReels:packAngle('Instagram Reels'),
+            journalHasAngles:['TikTok','YouTube Shorts','Instagram Reels']
+              .every(pf=>plan.journal[1].includes(pf+' « '+packAngle(pf)+' »')),
+            logAngle:log[0].angle,
+            rotatedFocus:rotated.focus.track.id,
+            rotatedSync:rotated.queue7[0].angle===rPack('TikTok') &&
+              rQueue('tiktok')===rPack('TikTok') &&
+              rQueue('facebook')===rPack('Instagram Reels') &&
+              rotated.journal[1].includes('TikTok « '+rPack('TikTok')+' »')}));
+        """)
+        self.assertTrue(r["regenChanged"])
+        self.assertEqual(r["queue7Platform"], "TikTok")
+        # pack = file 7 jours = file par canal = journal, après régénération
+        self.assertEqual(r["packTikTok"], r["queue7"])
+        self.assertEqual(r["packTikTok"], r["pubTikTok"])
+        self.assertEqual(r["packTikTok"], r["logAngle"])
+        self.assertEqual(r["packShorts"], r["pubShorts"])
+        self.assertEqual(r["packReels"], r["pubInsta"])
+        self.assertEqual(r["packReels"], r["pubFb"])
+        self.assertEqual(r["packReels"], r["pubThreads"])
+        self.assertTrue(r["journalHasAngles"])
+        # après « Fait » et rotation du focus, toujours synchronisé
+        self.assertNotEqual(r["rotatedFocus"], r["focus"])
+        self.assertTrue(r["rotatedSync"])
+
+    def test_suno_regen_visible_variation_each_seed(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const idea = {title:'Danse cuisine', alias:'SEMPER REX', genre:'funk pop',
+            mood:'joyeuse', theme:'danser en cuisinant', angle:'Moment fort',
+            language:'français'};
+          const prompts = [0,1,2,3,4,5].map(s=>C.sunoPrompt(idea, s));
+          console.log(JSON.stringify({
+            consecutiveDiffer:prompts.every((p,i)=>i===0||p.full!==prompts[i-1].full),
+            styleDiffer:prompts.every((p,i)=>i===0||p.style!==prompts[i-1].style),
+            variants:prompts.map(p=>p.full.split('\\n')[0]),
+            deterministic:C.sunoPrompt(idea, 3).full===prompts[3].full}));
+        """)
+        self.assertTrue(r["consecutiveDiffer"])
+        self.assertTrue(r["styleDiffer"])
+        self.assertEqual(len(set(r["variants"])), 6)
+        self.assertTrue(r["deterministic"])
+
+    def test_hyperfollow_opportunity_real_link_and_labels(self):
+        r = self.run_node("""
+          const C = require('./core.js');
+          const withLink = {tracks:[{id:'a', title:'Soleil', artist:'KarManoX',
+            status:'Sorti (catalogue)', catalogRank:1,
+            hyperfollow:'https://distrokid.com/hyperfollow/karmanox/soleil'}],
+            contents:[], stats:[], experiments:[]};
+          const opp = C.opportunityPlan(withLink, '2026-12-30')
+            .find(o=>o.id==='distrokid-hyperfollow');
+          console.log(JSON.stringify({openUrl:opp.openUrl, openLabel:opp.openLabel}));
+        """)
+        self.assertEqual(r["openUrl"],
+                         "https://distrokid.com/hyperfollow/karmanox/soleil")
+        self.assertIn("HyperFollow du titre focus", r["openLabel"])
+        app = read("app.js")
+        self.assertIn("Titre du jour : « ", app)          # carte Aujourd'hui
+        self.assertIn("o.openUrl || o.url", app)
+        self.assertIn("doneAngle", app)                   # journal = angle du pack
+        self.assertNotIn("line-through", read("styles.css"))  # auto ✓ non barré
